@@ -1,5 +1,5 @@
 {
-  "name": "pi-toolkit",
+  "name": "@xichun123/pi-toolkit",
   "version": "0.1.0",
   "type": "module",
   "description": "Local-first enhanced read/edit/write, ranked ripgrep/fd search, cross-format outline, and workspace snapshot extension for Pi.",

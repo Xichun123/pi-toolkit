@@ -16,7 +16,7 @@ A zero-dependency, local-first tool suite extension for the [Pi coding agent](ht
 ### From npm
 
 ```bash
-pi install npm:pi-toolkit
+pi install npm:@xichun123/pi-toolkit
 ```
 
 ### From GitHub
@@ -28,7 +28,7 @@ pi install git:github.com/Xichun123/pi-toolkit
 ### Try for a single session
 
 ```bash
-pi -e npm:pi-toolkit
+pi -e npm:@xichun123/pi-toolkit
 ```
 
 Then run `/toolkit` inside Pi to inspect active tools and resolved local binaries (`rg`, `fd`, `pdftotext`).
