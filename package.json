@@ -1,0 +1,52 @@
+{
+  "name": "pi-toolkit",
+  "version": "0.1.0",
+  "type": "module",
+  "description": "Local-first enhanced read/edit/write, ranked ripgrep/fd search, cross-format outline, and workspace snapshot extension for Pi.",
+  "keywords": [
+    "pi-package",
+    "pi-extension",
+    "pi-coding-agent",
+    "ripgrep",
+    "fd",
+    "code-search",
+    "outline",
+    "atomic-edit"
+  ],
+  "license": "MIT",
+  "author": "Xichun123",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Xichun123/pi-toolkit.git"
+  },
+  "homepage": "https://github.com/Xichun123/pi-toolkit#readme",
+  "bugs": {
+    "url": "https://github.com/Xichun123/pi-toolkit/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "files": [
+    "src",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ],
+    "changelogPath": "./CHANGELOG.md"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "typebox": "*"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}
