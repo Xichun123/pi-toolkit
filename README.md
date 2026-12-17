@@ -19,7 +19,7 @@
 
 ---
 
-**`pi-toolkit`** is a zero-dependency, local-first tool suite extension for the [Pi coding agent](https://pi.dev). It upgrades Pi's built-in `read`, `edit`, and `write` tools with SHA-256 conflict protection and atomic multi-file commits, adds ranked `search` (`rg`/`fd`) and cross-format `outline`, and injects a lightweight first-turn workspace snapshot — while keeping Pi's native `bash` and `codemode` untouched and 100% compatible.
+**`pi-toolkit`** is a zero-dependency, local-first tool suite extension for the [Pi coding agent](https://pi.dev). It upgrades Pi's built-in `read`, `bash`, `edit`, and `write` tools with SHA-256 conflict protection, atomic multi-file commits, and seamless zero-restart auto-backgrounding, adds ranked `search` (`rg`/`fd`), cross-format `outline`, and `bg_task` (background runner, log tailer & conditional wakeup monitor), and injects a lightweight first-turn workspace snapshot — while keeping Pi's native `codemode` untouched and 100% compatible.
 
 ## Quickstart
 
@@ -50,14 +50,17 @@ Then run `/reload` inside Pi (if already running) and verify active tools and de
 | Tool / Feature | Type | What it adds over built-in Pi |
 | --- | --- | --- |
 | **`read`** | Override | Compact `N\| ` line numbers + SHA-256 `rev` header, directory listing, log tails (`tailLines`), PDF page extraction (`pages`), binary guard, native image delegation, and raw `structuredContent` for `codemode`. |
+| **`bash`** | Override | 100% native-compatible fast execution (`PI_*` env, 2000-line / 50 KB tail truncation, temp full-output file, `codemode` schema) plus **seamless zero-restart auto-backgrounding** after `yieldAfterSec` (default `60s`), instant **`Ctrl+Alt+B`** live demotion, `runInBackground`, and a guard steering blocking `sleep` polling loops to `bg_task(watch)`. |
 | **`edit`** | Override | Backward-compatible single-file `{ path, edits }` plus strict two-phase atomic multi-file `{ files: [...] }` commits, `startLine`/`endLine` disambiguation, `replaceAll` + `expectedReplacements`, SHA-256 external-change protection, `dryRun` preview, self-healing error snippets, and optional `verify` command (`CI=1`, ANSI/spinner stripped). |
 | **`write`** | Override | Creates or overwrites files while refreshing the session SHA-256 fingerprint ledger so immediate follow-up edits never hit false staleness conflicts. |
 | **`search`** | New | Local `ripgrep` / `fd` wrapper (with pure-JS fallback) that ranks definitions (`[def]`) above references, prioritizes source files over tests/vendor/docs, skips lockfiles/minified/sourcemaps by default, survives broken symlinks & `EACCES`, and returns structured JSON to `codemode`. |
 | **`outline`** | New | Batch structural outline extractor with exact start/end line ranges for up to **30 files per call** across TS/JS (incl. React arrow components), Python, Go (generics & aliases), Rust (lifetime- & raw-string-safe), Java, C/C++, Swift, Ruby, Shell, Markdown, JSON, YAML, CSV, and PDF. |
+| **`bg_task`** | New | Background runner (`run` with optional batched `streamMatches`), file tailer (`tail`), and periodic conditional poller (`watch`) with live TUI widget, **`/reload` live-transfer survival**, `reuse` dedup, ReDoS vetting, event coalescing & flood fuse, `notify: turn\|context\|off`, untrusted-output isolation, and process-tree cleanup. |
 | **`snapshot`** | First-turn hook | Injects a hidden `<= 1.5 KB` 2-level workspace tree, Git branch/dirty count, and `package.json` / `Cargo.toml` / `go.mod` / `pyproject.toml` overview once on the first user turn (250 ms circuit breaker, skips empty dirs & `$HOME`/system roots). |
-| **`/toolkit`** | Command | Inspects active tools, resolved `rg`/`fd`/`pdftotext` binary paths & versions, and ledger stats. |
+| **`/bg` & `Ctrl+Alt+B`** | Command & Shortcut | `/bg [list \| logs <id> [N] \| stop <id\|all> \| clear]` inspects or stops tasks; `Ctrl+Alt+B` immediately backgrounds an active foreground `bash` command (or lists tasks when idle). |
+| **`/toolkit`** | Command | Inspects active tools, resolved `rg`/`fd`/`pdftotext` binary paths & versions, ledger stats, and background task counts. |
 
-> **`bash` and `codemode` remain native.** Every upgraded/new tool returns clean `structuredContent` (`read` returns raw text without line prefixes; `search` and `outline` return structured JSON) so `codemode` scripts like `JSON.parse(await tools.read(...))` continue to work transparently.
+> **`codemode` remains native and 100% compatible.** Every upgraded/new tool returns clean `structuredContent` (`read` returns raw text without line prefixes; `bash`, `search`, `outline`, and `bg_task` return structured JSON) so `codemode` scripts like `JSON.parse(await tools.read(...))` and `await tools.bash(...)` continue to work transparently.
 
 ## Examples
 

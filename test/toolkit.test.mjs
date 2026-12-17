@@ -62,17 +62,22 @@ function makeCtx(cwd) {
   return { cwd };
 }
 
-test("Pi real extension loader discovers pi-toolkit cleanly with all 5 tools", async () => {
+test("Pi real extension loader discovers pi-toolkit cleanly with all 7 tools", async () => {
   const tmp = mkdtempSync(join(tmpdir(), "pi-toolkit-load-"));
   try {
     const { ext, toolMap } = await loadToolkitTools(tmp);
     assert.match(ext.path, /[\\/]index\.ts$/, "Root entry should resolve to index.ts for clean Pi package labels");
     const names = [...toolMap.keys()].sort();
-    assert.deepEqual(names, ["edit", "outline", "read", "search", "write"]);
+    assert.deepEqual(names, ["bash", "bg_task", "edit", "outline", "read", "search", "write"]);
     assert.ok(ext.commands.has("toolkit"), "Expected /toolkit command registered");
+    assert.ok(ext.commands.has("bg"), "Expected /bg command registered");
+    assert.ok(ext.shortcuts.has("ctrl+alt+b"), "Expected ctrl+alt+b shortcut registered");
+    assert.ok(ext.messageRenderers.has("pi-toolkit-bg-wake"), "Expected pi-toolkit-bg-wake message renderer");
     assert.ok(toolMap.get("read").outputSchema, "read should expose outputSchema for codemode");
+    assert.ok(toolMap.get("bash").outputSchema, "bash should expose outputSchema for codemode");
     assert.ok(toolMap.get("search").outputSchema, "search should expose outputSchema for codemode");
     assert.ok(toolMap.get("outline").outputSchema, "outline should expose outputSchema for codemode");
+    assert.ok(toolMap.get("bg_task").outputSchema, "bg_task should expose outputSchema for codemode");
   } finally {
     rmSync(tmp, { recursive: true, force: true });
   }
