@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Xichun123/pi-toolkit/main/assets/banner.png" width="100%" alt="pi-toolkit — local-first enhanced read/edit/write, ranked ripgrep/fd search, cross-format outline, and workspace snapshot for Pi">
+  <img src="https://raw.githubusercontent.com/Xichun123/pi-toolkit/main/assets/banner.png" width="100%" alt="pi-toolkit — local-first upgraded read/bash/edit/write, ranked rg/fd search, batch outline, bg_task monitor, and workspace snapshot for Pi">
 </p>
 
 <p align="center">
@@ -124,23 +124,49 @@ package.json (json, 57 lines)
 </details>
 
 <details>
+<summary><strong>Auto-backgrounding <code>bash</code> &amp; <code>bg_task</code> monitor</strong></summary>
+
+Long-running `bash` commands seamlessly demote into a live `bg_task` after `yieldAfterSec` (default `60s`) — or immediately when you press `Ctrl+Alt+B` — without restarting the child process. You can also launch or monitor tasks directly:
+
+```json
+{
+  "action": "watch",
+  "command": "gh run view 123456 --json status,conclusion",
+  "intervalSec": 30,
+  "untilPattern": "\"status\":\"completed\"",
+  "label": "CI build #123456"
+}
+```
+
+Inspect or control tasks anytime inside Pi:
+
+```text
+/bg list
+/bg logs bg-1 40
+/bg stop bg-1
+```
+
+</details>
+
+<details>
 <summary><strong>First-turn workspace snapshot &amp; <code>/toolkit</code> output</strong></summary>
 
 ```text
 Workspace snapshot (/Users/you/project) | git: main (clean) | scripts: test, pack:check
-src/ -> tools/, binaries.ts, index.ts, ledger.ts, snapshot.ts
-test/ -> toolkit.test.mjs
+src/ -> tools/, bg-manager.ts, binaries.ts, index.ts, ledger.ts, snapshot.ts
+test/ -> bg-task.test.mjs, toolkit.test.mjs
 index.ts
 package.json
 ```
 
 ```text
 pi-toolkit active
-Tools: read, bash, edit, write, search, outline, codemode
+Tools: read, bash, edit, write, search, outline, bg_task, codemode
 rg: /opt/homebrew/bin/rg (ripgrep 14.1.1)
 fd: /opt/homebrew/bin/fd (fd 10.2.0)
 pdftotext: /opt/homebrew/bin/pdftotext
 Ledger tracked files: 4
+Background tasks: 1 running / 2 total
 ```
 
 </details>
@@ -149,6 +175,7 @@ Ledger tracked files: 4
 
 - **Prompt-Cache stable** — Registers tools in a deterministic static order and delivers the first-turn workspace snapshot as a hidden message (`display: false`) rather than mutating the static system prompt prefix.
 - **Zero stale overwrites** — Every `read`, `write`, and `edit` tracks a SHA-256 content fingerprint per file in the session ledger and blocks edits if an external process modified the file underneath.
+- **Zero-restart backgrounding & safe wakeups** — Demotes slow `bash` commands (or via `Ctrl+Alt+B`) without restarting processes, survives `/reload` via live-transfer ownership, vets regexes against ReDoS, coalesces event floods, isolates untrusted output, and cleans up full process trees on exit.
 - **Zero runtime dependencies** — Pure TypeScript loaded directly by Pi; no bundled `node_modules` bloat.
 - **Safe-root circuit breaker** — Never scans `/`, `$HOME`, OS temp roots, or top-level system directories for workspace snapshots, and enforces a 250 ms time budget.
 

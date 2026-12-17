@@ -4,6 +4,17 @@ All notable changes to `@xichun123/pi-toolkit` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-17
+
+### Added
+- **Background task monitor (`bg_task`)**: launches long-running commands (`run` with optional batched `streamMatches`), tails files (`tail`), and runs periodic conditional pollers (`watch` with `pattern`, `exit_zero`, `exit_nonzero`, and `change` modes) featuring a live TUI widget, `/reload` live-transfer survival, `reuse` deduplication, ReDoS regex vetting, event coalescing & flood fuse, `notify: turn|context|off`, untrusted-output isolation, and full process-tree cleanup.
+- **Seamless auto-backgrounding `bash` override**: preserves Pi's native fast `bash` contract (`PI_*` env, 2000-line / 50 KB tail truncation, temp full-output file, `codemode` schema) while automatically demoting slow commands into `bg_task` after `yieldAfterSec` (default `60s`) with zero process restart, plus instant **`Ctrl+Alt+B`** live demotion, `runInBackground`, and a guard steering blocking `sleep` polling loops to `bg_task(watch)`.
+- **`/bg` command & `Ctrl+Alt+B` shortcut**: inspect, tail logs, stop, or clear background tasks directly from Pi (`/bg [list | logs <id> [N] | stop <id|all> | clear]`), and `/toolkit` now reports active background task counts.
+- **Repository polish & CI**: added root `assets/banner.png` (`pi.image`), GitHub Actions CI & npm Trusted Publishing workflows, issue/PR templates, and `CONTRIBUTING.md`.
+
+### Changed
+- **Root extension entry (`./index.ts`)**: switched `pi.extensions` from `./src/index.ts` to root `./index.ts` so Pi displays `@xichun123/pi-toolkit` cleanly without the `:src` suffix.
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -22,5 +33,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Zero-dependency cross-format `outline` tool supporting up to 30 files per call across major programming languages, Markdown, JSON, YAML, CSV, and PDF.
 - First-turn lightweight workspace snapshot (`<= 1.5 KB`, 250 ms circuit breaker, skipped for empty directories) and `/toolkit` status command.
 
+[0.3.0]: https://github.com/Xichun123/pi-toolkit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Xichun123/pi-toolkit/releases/tag/v0.2.0
 [0.1.0]: https://github.com/Xichun123/pi-toolkit/commit/66c49de

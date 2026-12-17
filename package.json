@@ -1,8 +1,8 @@
 {
   "name": "@xichun123/pi-toolkit",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "type": "module",
-  "description": "Local-first enhanced read/edit/write, ranked ripgrep/fd search, cross-format outline, and workspace snapshot extension for Pi.",
+  "description": "Local-first upgraded read/bash/edit/write, ranked rg/fd search, batch outline, bg_task monitor, and workspace snapshot for Pi.",
   "keywords": [
     "pi",
     "pi-package",
@@ -13,6 +13,8 @@
     "code-search",
     "outline",
     "atomic-edit",
+    "background-tasks",
+    "auto-background",
     "codemode",
     "typescript"
   ],

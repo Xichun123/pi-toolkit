@@ -57,4 +57,11 @@ jobs:
         run: npm run pack:check
 
       - name: Publish to npm with provenance
-        run: npm publish --access public --provenance --registry https://registry.npmjs.org
+        run: |
+          pkg_name="$(node -p "require('./package.json').name")"
+          pkg_version="$(node -p "require('./package.json').version")"
+          if npm view "${pkg_name}@${pkg_version}" version --registry https://registry.npmjs.org >/dev/null 2>&1; then
+            echo "${pkg_name}@${pkg_version} is already published on npm; skipping publish."
+            exit 0
+          fi
+          npm publish --access public --provenance --registry https://registry.npmjs.org
