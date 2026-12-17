@@ -20,12 +20,13 @@ jobs:
         node: ["22", "24"]
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
 
       - name: Set up Node.js ${{ matrix.node }}
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v6
         with:
           node-version: ${{ matrix.node }}
+          package-manager-cache: false
 
       - name: Install optional native binaries (rg, fd, poppler)
         run: |
