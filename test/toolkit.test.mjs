@@ -25,6 +25,10 @@ function resolvePiCodingAgentEntry() {
     if (existsSync(candidate)) return candidate;
   }
 
+  // Local node_modules (e.g. CI or contributor workspace)
+  const localCandidate = join(repoRoot, "node_modules/@earendil-works/pi-coding-agent/dist/index.js");
+  if (existsSync(localCandidate)) return localCandidate;
+
   // Locate current Pi release under ~/.pi/agent/install/releases/
   const releasesDir = join(homedir(), ".pi/agent/install/releases");
   if (existsSync(releasesDir)) {
@@ -62,6 +66,7 @@ test("Pi real extension loader discovers pi-toolkit cleanly with all 5 tools", a
   const tmp = mkdtempSync(join(tmpdir(), "pi-toolkit-load-"));
   try {
     const { ext, toolMap } = await loadToolkitTools(tmp);
+    assert.match(ext.path, /[\\/]index\.ts$/, "Root entry should resolve to index.ts for clean Pi package labels");
     const names = [...toolMap.keys()].sort();
     assert.deepEqual(names, ["edit", "outline", "read", "search", "write"]);
     assert.ok(ext.commands.has("toolkit"), "Expected /toolkit command registered");

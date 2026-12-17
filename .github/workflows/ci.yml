@@ -1,0 +1,49 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 8 * * 1"
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js ${{ matrix.node }}
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ matrix.node }}
+
+      - name: Install optional native binaries (rg, fd, poppler)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ripgrep fd-find poppler-utils
+          if command -v fdfind >/dev/null 2>&1 && ! command -v fd >/dev/null 2>&1; then
+            sudo ln -s "$(command -v fdfind)" /usr/local/bin/fd
+          fi
+
+      - name: Install Pi host package into temp dir
+        run: |
+          mkdir -p /tmp/pi-host
+          npm --prefix /tmp/pi-host install --no-audit --no-fund @earendil-works/pi-coding-agent@latest
+
+      - name: Run test suite
+        env:
+          PI_PACKAGE_DIR: /tmp/pi-host/node_modules/@earendil-works/pi-coding-agent
+        run: npm test
+
+      - name: Verify npm package contents
+        run: npm run pack:check

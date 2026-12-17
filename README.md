@@ -1,52 +1,189 @@
-# pi-toolkit
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Xichun123/pi-toolkit/main/assets/banner.png" width="100%" alt="pi-toolkit — local-first enhanced read/edit/write, ranked ripgrep/fd search, cross-format outline, and workspace snapshot for Pi">
+</p>
 
-A zero-dependency, local-first tool suite extension for the [Pi coding agent](https://pi.dev) that upgrades built-in `read`, `edit`, and `write` while adding ranked `search`, cross-format `outline`, and a lightweight first-turn workspace snapshot — designed to pair cleanly with Pi's native `bash` and `codemode`.
+<p align="center">
+  <a href="https://www.npmjs.com/package/@xichun123/pi-toolkit"><img src="https://img.shields.io/npm/v/%40xichun123%2Fpi-toolkit?style=flat-square&logo=npm&color=cb3837" alt="npm version"></a>
+  <a href="https://github.com/Xichun123/pi-toolkit/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/Xichun123/pi-toolkit/ci.yml?branch=main&style=flat-square&label=CI" alt="CI status"></a>
+  <a href="https://pi.dev/packages"><img src="https://img.shields.io/badge/pi-package-8b5cf6?style=flat-square" alt="Pi package"></a>
+  <a href="https://www.npmjs.com/package/@xichun123/pi-toolkit"><img src="https://img.shields.io/badge/dependencies-0-16a34a?style=flat-square" alt="zero runtime dependencies"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/npm/l/%40xichun123%2Fpi-toolkit?style=flat-square" alt="MIT license"></a>
+</p>
 
-## Features
+<p align="center">
+  <a href="https://www.npmjs.com/package/@xichun123/pi-toolkit">npm</a> ·
+  <a href="https://pi.dev/packages">Pi Gallery</a> ·
+  <a href="./CHANGELOG.md">Changelog</a> ·
+  <a href="https://github.com/Xichun123/pi-toolkit/issues">Issues</a>
+</p>
 
-- **Enhanced `read`** — Compact `N| ` line numbers and SHA-256 content revision (`rev`), directory listing, log tails (`tailLines`), PDF page extraction (`pages`), binary file guard, and native image handling. Returns clean raw text in `structuredContent` so `codemode` scripts (e.g. `JSON.parse`) stay 100% compatible.
-- **Atomic, guarded `edit`** — Backward-compatible with single-file `{ path, edits }` and adds strict two-phase atomic multi-file `{ files: [...] }` commits, `startLine`/`endLine` disambiguation, `replaceAll` + `expectedReplacements`, SHA-256 external-change protection, `dryRun` diff preview, optional `verify` command (defaults `CI=1` with ANSI/spinner stripping), and self-healing error snippets.
-- **Ledger-synced `write`** — Creates or overwrites files while refreshing the session content fingerprint ledger so immediate follow-up edits never trigger false staleness conflicts.
-- **Ranked `search`** — Local `ripgrep` / `fd` wrapper (with automatic pure-JS fallback) that ranks definitions above references (`[def]`), prioritizes source files over tests/vendor/docs, skips lockfiles/minified/sourcemaps by default (unless explicitly targeted), survives broken symlinks/`EACCES`, groups and caps output, and returns structured JSON to `codemode`.
-- **Cross-format `outline`** — Extracts structural outlines with exact start/end line ranges for up to 30 files per call across TS/JS (including multiline React arrow components), Python, Go (including generics and type aliases), Rust (lifetime- & raw-string-safe), Java, C/C++, Swift, Ruby, Shell, Markdown, JSON, YAML, CSV, and PDF.
-- **First-turn workspace snapshot & `/toolkit`** — Injects a compact (`<= 1.5 KB`) 2-level tree, Git branch status, and `package.json` / `Cargo.toml` / `go.mod` / `pyproject.toml` overview once on the first user turn of non-empty project directories (skipping `$HOME` and system roots) without mutating the static system prompt prefix.
+---
 
-## Installation
+**`pi-toolkit`** is a zero-dependency, local-first tool suite extension for the [Pi coding agent](https://pi.dev). It upgrades Pi's built-in `read`, `edit`, and `write` tools with SHA-256 conflict protection and atomic multi-file commits, adds ranked `search` (`rg`/`fd`) and cross-format `outline`, and injects a lightweight first-turn workspace snapshot — while keeping Pi's native `bash` and `codemode` untouched and 100% compatible.
 
-### From npm
+## Quickstart
+
+Install globally from npm:
 
 ```bash
 pi install npm:@xichun123/pi-toolkit
 ```
 
-### From GitHub
+Or install from GitHub / try for a single session without modifying your settings:
 
 ```bash
+# Install from GitHub
 pi install git:github.com/Xichun123/pi-toolkit
-```
 
-### Try for a single session
-
-```bash
+# Try once without installing
 pi -e npm:@xichun123/pi-toolkit
 ```
 
-Then run `/toolkit` inside Pi to inspect active tools and resolved local binaries (`rg`, `fd`, `pdftotext`).
+Then run `/reload` inside Pi (if already running) and verify active tools and detected local binaries with:
+
+```text
+/toolkit
+```
+
+## What's Included
+
+| Tool / Feature | Type | What it adds over built-in Pi |
+| --- | --- | --- |
+| **`read`** | Override | Compact `N\| ` line numbers + SHA-256 `rev` header, directory listing, log tails (`tailLines`), PDF page extraction (`pages`), binary guard, native image delegation, and raw `structuredContent` for `codemode`. |
+| **`edit`** | Override | Backward-compatible single-file `{ path, edits }` plus strict two-phase atomic multi-file `{ files: [...] }` commits, `startLine`/`endLine` disambiguation, `replaceAll` + `expectedReplacements`, SHA-256 external-change protection, `dryRun` preview, self-healing error snippets, and optional `verify` command (`CI=1`, ANSI/spinner stripped). |
+| **`write`** | Override | Creates or overwrites files while refreshing the session SHA-256 fingerprint ledger so immediate follow-up edits never hit false staleness conflicts. |
+| **`search`** | New | Local `ripgrep` / `fd` wrapper (with pure-JS fallback) that ranks definitions (`[def]`) above references, prioritizes source files over tests/vendor/docs, skips lockfiles/minified/sourcemaps by default, survives broken symlinks & `EACCES`, and returns structured JSON to `codemode`. |
+| **`outline`** | New | Batch structural outline extractor with exact start/end line ranges for up to **30 files per call** across TS/JS (incl. React arrow components), Python, Go (generics & aliases), Rust (lifetime- & raw-string-safe), Java, C/C++, Swift, Ruby, Shell, Markdown, JSON, YAML, CSV, and PDF. |
+| **`snapshot`** | First-turn hook | Injects a hidden `<= 1.5 KB` 2-level workspace tree, Git branch/dirty count, and `package.json` / `Cargo.toml` / `go.mod` / `pyproject.toml` overview once on the first user turn (250 ms circuit breaker, skips empty dirs & `$HOME`/system roots). |
+| **`/toolkit`** | Command | Inspects active tools, resolved `rg`/`fd`/`pdftotext` binary paths & versions, and ledger stats. |
+
+> **`bash` and `codemode` remain native.** Every upgraded/new tool returns clean `structuredContent` (`read` returns raw text without line prefixes; `search` and `outline` return structured JSON) so `codemode` scripts like `JSON.parse(await tools.read(...))` continue to work transparently.
+
+## Examples
+
+<details>
+<summary><strong>Enhanced <code>read</code> &amp; atomic multi-file <code>edit</code></strong></summary>
+
+```text
+[src/index.ts | lines 1-10 of 83 | rev:3d68ba8a]
+1| import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+2| import { getBinaryVersion, resolveBinaries } from "./binaries.js";
+...
+```
+
+Multi-file edits are validated completely in memory before touching disk — if any file fails validation or has changed externally since it was last read, **nothing is written**:
+
+```json
+{
+  "files": [
+    {
+      "path": "src/a.ts",
+      "expectedRev": "3d68ba8a",
+      "edits": [{ "oldText": "oldName", "newText": "newName", "replaceAll": true, "expectedReplacements": 3 }]
+    },
+    {
+      "path": "src/b.ts",
+      "edits": [{ "oldText": "oldName", "newText": "newName" }]
+    }
+  ],
+  "verify": "npm test"
+}
+```
+
+</details>
+
+<details>
+<summary><strong>Ranked <code>search</code> &amp; batch <code>outline</code></strong></summary>
+
+```text
+[search | "buildWorkspaceSnapshot" | 5 hits in 3 files | showing top 3 | engine:rg]
+src/snapshot.ts
+  288| [def] export async function buildWorkspaceSnapshot(
+src/index.ts
+  4| import { buildWorkspaceSnapshot } from "./snapshot.js";
+  46| const snapshot = await buildWorkspaceSnapshot(ctx.cwd, {
+test/toolkit.test.mjs [test]
+  310| ...
+```
+
+```text
+[outline | 2 file(s)]
+src/snapshot.ts (typescript, 378 lines)
+  L64-70   function normalizeComparePath
+  L85-105  function isUnsafeSnapshotRoot
+  L288-377 function buildWorkspaceSnapshot
+package.json (json, 57 lines)
+  L2       name
+  L36      pi
+  L49      scripts
+```
+
+</details>
+
+<details>
+<summary><strong>First-turn workspace snapshot &amp; <code>/toolkit</code> output</strong></summary>
+
+```text
+Workspace snapshot (/Users/you/project) | git: main (clean) | scripts: test, pack:check
+src/ -> tools/, binaries.ts, index.ts, ledger.ts, snapshot.ts
+test/ -> toolkit.test.mjs
+index.ts
+package.json
+```
+
+```text
+pi-toolkit active
+Tools: read, bash, edit, write, search, outline, codemode
+rg: /opt/homebrew/bin/rg (ripgrep 14.1.1)
+fd: /opt/homebrew/bin/fd (fd 10.2.0)
+pdftotext: /opt/homebrew/bin/pdftotext
+Ledger tracked files: 4
+```
+
+</details>
+
+## Design Guarantees
+
+- **Prompt-Cache stable** — Registers tools in a deterministic static order and delivers the first-turn workspace snapshot as a hidden message (`display: false`) rather than mutating the static system prompt prefix.
+- **Zero stale overwrites** — Every `read`, `write`, and `edit` tracks a SHA-256 content fingerprint per file in the session ledger and blocks edits if an external process modified the file underneath.
+- **Zero runtime dependencies** — Pure TypeScript loaded directly by Pi; no bundled `node_modules` bloat.
+- **Safe-root circuit breaker** — Never scans `/`, `$HOME`, OS temp roots, or top-level system directories for workspace snapshots, and enforces a 250 ms time budget.
 
 ## Optional Local Binaries
 
-`pi-toolkit` has zero npm runtime dependencies and works out of the box with Pi's bundled tools or pure-JS fallbacks:
+`pi-toolkit` works out of the box with Pi's bundled tools or built-in pure-JS fallbacks. Installing these native binaries accelerates search and unlocks PDF extraction:
 
-- `rg` (ripgrep) — accelerates `search` content mode
-- `fd` — accelerates `search` files mode
-- `pdftotext` / `pdfinfo` (Poppler) — enables PDF reading and outlining
+| Binary | Used by | Fallback if missing | Install |
+| --- | --- | --- | --- |
+| `rg` ([ripgrep](https://github.com/BurntSushi/ripgrep)) | `search` (`content` mode) | Pure-JS recursive search | `brew install ripgrep` / `apt install ripgrep` |
+| `fd` ([fd-find](https://github.com/sharkdp/fd)) | `search` (`files` mode) | Pure-JS directory walk | `brew install fd` / `apt install fd-find` |
+| `pdftotext` / `pdfinfo` ([Poppler](https://poppler.freedesktop.org/)) | `read` (`pages`) & `outline` (PDF) | Clear install hint | `brew install poppler` / `apt install poppler-utils` |
+
+## Requirements
+
+- **Node.js** `>= 20.0.0`
+- **[Pi coding agent](https://pi.dev)** (provides host `peerDependencies`: `@earendil-works/pi-ai`, `@earendil-works/pi-coding-agent`, `typebox`)
 
 ## Development
 
 ```bash
+git clone https://github.com/Xichun123/pi-toolkit.git
+cd pi-toolkit
+
+# Run the full test suite against Pi's real extension loader
 npm test
+
+# Inspect published tarball contents
+npm run pack:check
 ```
+
+If Pi is not installed under `~/.pi/agent/install/releases/`, point `PI_PACKAGE_DIR` at your local `@earendil-works/pi-coding-agent` directory before running `npm test`.
+
+### Automated CI & npm Publishing
+
+- **CI (`.github/workflows/ci.yml`)**: Runs on pushes to `main`, pull requests, and weekly across Node 22 & 24 with real `rg`, `fd`, `pdftotext`, and the latest `@earendil-works/pi-coding-agent`.
+- **Publishing (`.github/workflows/publish.yml`)**: Pushing a version tag matching `package.json` (e.g. `v0.2.1`) runs the test suite and publishes with npm Trusted Publishing (`--provenance`, `id-token: write`).
 
 ## License
 
-MIT
+[MIT](./LICENSE) © [Xichun123](https://github.com/Xichun123)

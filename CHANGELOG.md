@@ -1,5 +1,9 @@
 # Changelog
 
+All notable changes to `@xichun123/pi-toolkit` are documented in this file.
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
 ## [0.2.0] - 2026-12-17
 
 ### Added
@@ -17,3 +21,6 @@
 - Ranked local `search` tool powered by `rg`/`fd` (with pure-JS fallback) featuring definitions-first and source-over-test ranking plus structured output for `codemode`.
 - Zero-dependency cross-format `outline` tool supporting up to 30 files per call across major programming languages, Markdown, JSON, YAML, CSV, and PDF.
 - First-turn lightweight workspace snapshot (`<= 1.5 KB`, 250 ms circuit breaker, skipped for empty directories) and `/toolkit` status command.
+
+[0.2.0]: https://github.com/Xichun123/pi-toolkit/releases/tag/v0.2.0
+[0.1.0]: https://github.com/Xichun123/pi-toolkit/commit/66c49de
