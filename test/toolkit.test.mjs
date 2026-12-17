@@ -1,6 +1,16 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+  chmodSync,
+  existsSync,
+  mkdtempSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import test from "node:test";
@@ -394,5 +404,391 @@ test("read & outline: real PNG image delegation and PDF page extraction", async 
     assert.equal(pdfOut.structuredContent.files[0].totalLines, 1);
   } finally {
     rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("search: excludes lockfiles/minified/sourcemaps by default, allows explicit glob/path, and survives broken symlinks & EACCES", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "pi-toolkit-search-hardening-"));
+  const secretDir = join(tmp, "unreadable-dir");
+  try {
+    const { toolMap } = await loadToolkitTools(tmp);
+    const searchTool = toolMap.get("search");
+    const ctx = makeCtx(tmp);
+
+    mkdirSync(join(tmp, "src"), { recursive: true });
+    mkdirSync(secretDir, { recursive: true });
+    writeFileSync(join(tmp, "src/app.ts"), "export const uniqueNeedleToken = 42;\n", "utf-8");
+    writeFileSync(join(tmp, "package-lock.json"), '{"note":"uniqueNeedleToken"}\n', "utf-8");
+    writeFileSync(join(tmp, "pnpm-lock.yaml"), "note: uniqueNeedleToken\n", "utf-8");
+    writeFileSync(join(tmp, "bundle.min.js"), "var uniqueNeedleToken=1;\n", "utf-8");
+    writeFileSync(join(tmp, "bundle.js.map"), '{"sources":["uniqueNeedleToken"]}\n', "utf-8");
+    writeFileSync(join(secretDir, "hidden.ts"), "export const uniqueNeedleToken = 99;\n", "utf-8");
+
+    // Broken symlink & unreadable subdirectory
+    symlinkSync(join(tmp, "does-not-exist-target.ts"), join(tmp, "broken-link.ts"));
+    chmodSync(secretDir, 0o000);
+
+    // 1. Default content search skips lockfiles/minified/sourcemaps and survives EACCES/broken symlink
+    const defRes = await searchTool.execute("sh1", { query: "uniqueNeedleToken" }, undefined, undefined, ctx);
+    const paths = defRes.structuredContent.results.map((r) => r.path);
+    assert.deepEqual(paths, ["src/app.ts"], `Expected only src/app.ts, got ${JSON.stringify(paths)}`);
+
+    // 2. Explicit glob targeting lockfile / minified / sourcemap opts back in
+    const lockGlob = await searchTool.execute(
+      "sh2",
+      { query: "uniqueNeedleToken", glob: "*lock*" },
+      undefined,
+      undefined,
+      ctx
+    );
+    const lockPaths = lockGlob.structuredContent.results.map((r) => r.path).sort();
+    assert.deepEqual(lockPaths, ["package-lock.json", "pnpm-lock.yaml"]);
+
+    const minGlob = await searchTool.execute(
+      "sh3",
+      { query: "uniqueNeedleToken", glob: "*.min.js" },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.deepEqual(minGlob.structuredContent.results.map((r) => r.path), ["bundle.min.js"]);
+
+    const mapGlob = await searchTool.execute(
+      "sh4",
+      { query: "uniqueNeedleToken", glob: "*.map" },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.deepEqual(mapGlob.structuredContent.results.map((r) => r.path), ["bundle.js.map"]);
+
+    // 3. Explicit single-file path opts back in
+    const directLock = await searchTool.execute(
+      "sh5",
+      { query: "uniqueNeedleToken", path: "package-lock.json" },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.deepEqual(directLock.structuredContent.results.map((r) => r.path), ["package-lock.json"]);
+
+    // 4. Zero matches in a directory containing unreadable/broken entries must NOT throw on rg exit 2
+    const noHit = await searchTool.execute(
+      "sh6",
+      { query: "absolutelyNonExistentTokenXYZ987" },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.equal(noHit.structuredContent.totalMatches, 0);
+
+    // 5. Invalid regex must still throw (fatal rg exit 2 must not be swallowed)
+    await assert.rejects(
+      () => searchTool.execute("sh7", { query: "[unclosed" }, undefined, undefined, ctx),
+      /rg search failed|regex/i
+    );
+
+    // 6. Files mode still finds lockfiles and survives unreadable/broken entries
+    const filesRes = await searchTool.execute(
+      "sh8",
+      { mode: "files", query: "package-lock" },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.ok(filesRes.structuredContent.results.some((r) => r.path === "package-lock.json"));
+  } finally {
+    try {
+      chmodSync(secretDir, 0o755);
+    } catch {
+      // Ignore cleanup errors
+    }
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("workspace snapshot: skips unsafe roots ($HOME, /, tmpdir) while allowing normal project subdirs", async () => {
+  const { buildWorkspaceSnapshot, isUnsafeSnapshotRoot } = await import(
+    pathToFileURL(join(repoRoot, "src/snapshot.ts")).href
+  );
+
+  assert.equal(await isUnsafeSnapshotRoot(homedir()), true, "$HOME should be skipped");
+  assert.equal(await buildWorkspaceSnapshot(homedir()), undefined);
+
+  assert.equal(await isUnsafeSnapshotRoot("/"), true, "Filesystem root should be skipped");
+  assert.equal(await buildWorkspaceSnapshot("/"), undefined);
+
+  assert.equal(await isUnsafeSnapshotRoot(tmpdir()), true, "OS tmpdir root should be skipped");
+  assert.equal(await buildWorkspaceSnapshot(tmpdir()), undefined);
+});
+
+test("edit verify: defaults CI=1 and strips ANSI escapes & carriage-return spinner noise", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "pi-toolkit-verify-"));
+  const prevCI = process.env.CI;
+  try {
+    delete process.env.CI;
+    const { toolMap } = await loadToolkitTools(tmp);
+    const editTool = toolMap.get("edit");
+    const ctx = makeCtx(tmp);
+
+    writeFileSync(join(tmp, "val.ts"), "export const v = 1;\n", "utf-8");
+    writeFileSync(
+      join(tmp, "check-ok.mjs"),
+      "process.stdout.write('\\x1b[33m⠋ 10%\\x1b[0m\\r\\x1b[2K\\x1b[32mCI=' + process.env.CI + ' PASS\\x1b[0m\\n');\n",
+      "utf-8"
+    );
+    writeFileSync(
+      join(tmp, "check-fail.mjs"),
+      "process.stderr.write('\\x1b[31mFAIL: expected 3\\x1b[0m\\n'); process.exit(2);\n",
+      "utf-8"
+    );
+
+    const res = await editTool.execute(
+      "v1",
+      {
+        path: "val.ts",
+        edits: [{ oldText: "v = 1", newText: "v = 2" }],
+        verify: "node check-ok.mjs",
+      },
+      undefined,
+      undefined,
+      ctx
+    );
+
+    const text = res.content[0].text;
+    assert.match(text, /\[verify passed: node check-ok\.mjs\]\nCI=1 PASS$/);
+    assert.doesNotMatch(text, /\x1B\[/, "ANSI escape codes must be stripped");
+    assert.doesNotMatch(text, /10%/, "Overwritten spinner frame must be collapsed");
+
+    // Verify failure path also strips ANSI noise and reports exit code cleanly
+    const failRes = await editTool.execute(
+      "v2",
+      {
+        path: "val.ts",
+        edits: [{ oldText: "v = 2", newText: "v = 3" }],
+        verify: "node check-fail.mjs",
+      },
+      undefined,
+      undefined,
+      ctx
+    );
+    const failText = failRes.content[0].text;
+    assert.match(failText, /\[verify FAILED \(exit 2\): node check-fail\.mjs\]\nFAIL: expected 3$/);
+    assert.doesNotMatch(failText, /\x1B\[/, "Failure output must strip ANSI codes");
+  } finally {
+    if (prevCI === undefined) delete process.env.CI;
+    else process.env.CI = prevCI;
+    rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("Rust support: Cargo.toml workspace/crate snapshot & outline lifetimes/raw-strings/const-unsafe-macro-type", async () => {
+  const { buildWorkspaceSnapshot } = await import(pathToFileURL(join(repoRoot, "src/snapshot.ts")).href);
+  const wsDir = mkdtempSync(join(tmpdir(), "pi-toolkit-rust-ws-"));
+  const crateDir = mkdtempSync(join(tmpdir(), "pi-toolkit-rust-crate-"));
+  try {
+    // 1. Cargo workspace snapshot (with multiline members & comments)
+    mkdirSync(join(wsDir, "crates/core/src"), { recursive: true });
+    writeFileSync(
+      join(wsDir, "Cargo.toml"),
+      `# [package] ignored comment\n[workspace]\nresolver = "2"\nmembers = [\n  "crates/core",\n  "crates/cli",\n]\n\n[workspace.dependencies]\nserde = "1"\n`,
+      "utf-8"
+    );
+    const wsSnap = await buildWorkspaceSnapshot(wsDir);
+    assert.ok(wsSnap);
+    assert.match(wsSnap, /cargo: workspace \(crates\/core, crates\/cli\)/);
+
+    // 2. Single crate snapshot
+    mkdirSync(join(crateDir, "src"), { recursive: true });
+    writeFileSync(
+      join(crateDir, "Cargo.toml"),
+      `[package]\nname = "fast-parser"\nversion = "0.1.0"\n`,
+      "utf-8"
+    );
+    const crateSnap = await buildWorkspaceSnapshot(crateDir);
+    assert.ok(crateSnap);
+    assert.match(crateSnap, /cargo: fast-parser/);
+
+    // 3. Rust outline: lifetimes ('a, 'b) must NOT eat braces; raw strings r#"{}"# must NOT break counts;
+    //    const fn, unsafe fn, extern "C" fn, type, macro_rules!, const/static, and semicolon decls must work
+    const { toolMap } = await loadToolkitTools(crateDir);
+    const outlineTool = toolMap.get("outline");
+    const ctx = makeCtx(crateDir);
+
+    const rustSrc = [
+      "pub mod lexer;",
+      "pub const MAX_LEN: usize = 1024;",
+      "pub type ParseResult<'a, T> = Result<(&'a str, T), String>;",
+      "",
+      "macro_rules! bail {",
+      "    ($msg:expr) => { return Err($msg.to_string()); };",
+      "}",
+      "",
+      "pub fn parse_pair<'a, 'b>(input: &'a str, fallback: &'b str) -> &'a str {",
+      '    let template = r#"{ "brace": "inside raw string" }"#;',
+      "    let ch = '{';",
+      "    let _ = (fallback, template, ch);",
+      "    input",
+      "}",
+      "",
+      "pub const fn add_const(a: u32, b: u32) -> u32 {",
+      "    a + b",
+      "}",
+      "",
+      'pub unsafe extern "C" fn raw_entry(ptr: *const u8) -> usize {',
+      "    ptr as usize",
+      "}",
+    ].join("\n") + "\n";
+
+    writeFileSync(join(crateDir, "src/lib.rs"), rustSrc, "utf-8");
+
+    const out = await outlineTool.execute("rs1", { path: "src/lib.rs" }, undefined, undefined, ctx);
+    const syms = out.structuredContent.files[0].symbols;
+    assert.deepEqual(
+      syms.map((s) => `${s.kind}:${s.name}@${s.startLine}-${s.endLine}`),
+      [
+        "mod:lexer@1-1",
+        "const:MAX_LEN@2-2",
+        "type:ParseResult@3-3",
+        "macro:bail@5-7",
+        "fn:parse_pair@9-14",
+        "fn:add_const@16-18",
+        "fn:raw_entry@20-22",
+      ]
+    );
+  } finally {
+    rmSync(wsDir, { recursive: true, force: true });
+    rmSync(crateDir, { recursive: true, force: true });
+  }
+});
+
+test("Go / Python / React-TS polish: go.mod & pyproject.toml snapshots, multiline React arrow components, Go type aliases", async () => {
+  const { buildWorkspaceSnapshot } = await import(pathToFileURL(join(repoRoot, "src/snapshot.ts")).href);
+  const goDir = mkdtempSync(join(tmpdir(), "pi-toolkit-go-"));
+  const pyDir = mkdtempSync(join(tmpdir(), "pi-toolkit-py-"));
+  try {
+    // 1. Go project snapshot + outline (generic struct, type alias, func type, method)
+    mkdirSync(join(goDir, "internal"), { recursive: true });
+    writeFileSync(join(goDir, "go.mod"), "module github.com/example/myservice\n\ngo 1.24\n", "utf-8");
+    writeFileSync(
+      join(goDir, "internal/server.go"),
+      [
+        "package internal",
+        "",
+        "type State int",
+        "type Handler func(id string) error",
+        "type Cache[K comparable, V any] struct {",
+        "\tdata map[K]V",
+        "}",
+        "",
+        "func (c *Cache[K, V]) Get(k K) V {",
+        "\treturn c.data[k]",
+        "}",
+      ].join("\n") + "\n",
+      "utf-8"
+    );
+
+    const goSnap = await buildWorkspaceSnapshot(goDir);
+    assert.ok(goSnap);
+    assert.match(goSnap, /go: github\.com\/example\/myservice \(1\.24\)/);
+
+    // 2. Python project snapshot (must not false-match uvicorn as uv or comments)
+    writeFileSync(
+      join(pyDir, "pyproject.toml"),
+      [
+        "# [tool.mypy] commented out",
+        "[project]",
+        'name = "lab-scripts"',
+        'version = "0.1.0"',
+        "",
+        "[tool.pytest.ini_options]",
+        'testpaths = ["tests"]',
+        "",
+        "[tool.ruff.lint]",
+        'select = ["E", "F"]',
+        "",
+        "[tool.uvicorn]",
+        "port = 8000",
+      ].join("\n") + "\n",
+      "utf-8"
+    );
+    const pySnap = await buildWorkspaceSnapshot(pyDir);
+    assert.ok(pySnap);
+    assert.match(pySnap, /python: lab-scripts \(pytest, ruff\)/);
+    assert.doesNotMatch(pySnap, /\buv\b/, "Must not false-match [tool.uvicorn] as uv");
+    assert.doesNotMatch(pySnap, /mypy/, "Must not match commented [tool.mypy]");
+
+    // 3. React/TS multiline arrow components + memo + implicit JSX return + non-function guard
+    writeFileSync(
+      join(goDir, "Panel.tsx"),
+      [
+        "export interface PanelProps {",
+        "  title: string;",
+        "  onClose: () => void;",
+        "}",
+        "",
+        "export const CONFIG = {",
+        "  retries: 3,",
+        "};",
+        "",
+        "export const UserPanel: React.FC<PanelProps> = ({",
+        "  title,",
+        "  onClose,",
+        "}) => {",
+        "  return <button onClick={onClose}>{title}</button>;",
+        "};",
+        "",
+        "export const MemoBadge = React.memo(({",
+        "  label,",
+        "}: { label: string }) => (",
+        "  <span>{label}</span>",
+        "));",
+        "",
+        "export const fetchItems = async (",
+        "  query: string,",
+        "  limit: number",
+        "): Promise<string[]> => {",
+        "  return [query].slice(0, limit);",
+        "};",
+      ].join("\n") + "\n",
+      "utf-8"
+    );
+
+    const { toolMap } = await loadToolkitTools(goDir);
+    const outlineTool = toolMap.get("outline");
+    const ctx = makeCtx(goDir);
+
+    const out = await outlineTool.execute(
+      "gp1",
+      { paths: ["internal/server.go", "Panel.tsx"] },
+      undefined,
+      undefined,
+      ctx
+    );
+
+    const goSyms = out.structuredContent.files[0].symbols;
+    assert.deepEqual(
+      goSyms.map((s) => `${s.kind}:${s.name}@${s.startLine}-${s.endLine}`),
+      [
+        "type:State@3-3",
+        "type:Handler@4-4",
+        "struct:Cache@5-7",
+        "method:(*Cache[K, V]) Get@9-11",
+      ]
+    );
+
+    const tsxSyms = out.structuredContent.files[1].symbols;
+    assert.deepEqual(
+      tsxSyms.map((s) => `${s.kind}:${s.name}@${s.startLine}-${s.endLine}`),
+      [
+        "interface:PanelProps@1-4",
+        "function:UserPanel@10-15",
+        "function:MemoBadge@17-21",
+        "function:fetchItems@23-28",
+      ]
+    );
+  } finally {
+    rmSync(goDir, { recursive: true, force: true });
+    rmSync(pyDir, { recursive: true, force: true });
   }
 });

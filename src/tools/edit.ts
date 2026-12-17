@@ -12,6 +12,60 @@ import { ContentLedger, normalizeLF, stripBom } from "../ledger.js";
 
 const execAsync = promisify(exec);
 
+const ANSI_ESCAPE_RE = /\x1B(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1B]*(?:\x07|\x1B\\)|[@-Z\\-_])/g;
+const LINE_ERASE_CSI_RE = /\x1B\[(?:2K|0?K)/;
+const LEADING_CLEAR_TO_EOL_RE = /^(?:\x1B\[(?:[0-9;]*m|[01]?G|\?[0-9;]*[hl]))*(?:\x1B\[0?K)+/;
+
+/**
+ * Strip ANSI escape sequences and collapse carriage-return spinner/progress overwrites
+ * so post-edit verify output stays compact and free of terminal control noise.
+ */
+export function cleanVerifyOutput(raw: string): string {
+  const rawLines = raw.replace(/\r\n/g, "\n").split("\n");
+  const cleaned: string[] = [];
+
+  for (const rawLine of rawLines) {
+    if (rawLine.length === 0) {
+      cleaned.push("");
+      continue;
+    }
+
+    const hadLineErase = LINE_ERASE_CSI_RE.test(rawLine);
+    let working = rawLine;
+    const lastFullErase = working.lastIndexOf("\x1B[2K");
+    if (lastFullErase !== -1) {
+      working = working.slice(lastFullErase + 4);
+    }
+
+    if (!working.includes("\r") && !hadLineErase) {
+      cleaned.push(working.replace(ANSI_ESCAPE_RE, ""));
+      continue;
+    }
+
+    let frame = "";
+    const segments = working.split("\r");
+    for (let i = 0; i < segments.length; i++) {
+      let seg = segments[i];
+      if (i > 0 && LEADING_CLEAR_TO_EOL_RE.test(seg)) {
+        seg = seg.replace(LEADING_CLEAR_TO_EOL_RE, "");
+        frame = seg.replace(ANSI_ESCAPE_RE, "");
+        continue;
+      }
+      const plain = seg.replace(ANSI_ESCAPE_RE, "");
+      if (plain.length > 0) {
+        frame = plain;
+      }
+    }
+
+    if (hadLineErase && frame.length === 0) {
+      continue;
+    }
+    cleaned.push(frame);
+  }
+
+  return cleaned.join("\n").trim();
+}
+
 const singleEditItemSchema = Type.Object({
   oldText: Type.String({
     description: "Exact text to replace (do NOT include 'N| ' line-number prefixes from read output).",
@@ -588,20 +642,31 @@ export function createEnhancedEditTool(ledger: ContentLedger): ToolDefinition<ty
         }
       }
 
-      // Optional short verify command
+      // Optional short verify command (defaults CI=1 & strips ANSI/progress noise)
       if (verify) {
+        const verifyEnv: NodeJS.ProcessEnv = {
+          ...process.env,
+          CI: process.env.CI ?? "1",
+          NO_COLOR: process.env.NO_COLOR ?? "1",
+          FORCE_COLOR: "0",
+        };
         try {
           const { stdout, stderr } = await execAsync(verify, {
             cwd,
+            env: verifyEnv,
             timeout: 15000,
             maxBuffer: 512 * 1024,
           });
-          const brief = (stdout || stderr || "OK").trim().split(/\r?\n/).slice(-5).join("\n");
+          const cleaned = cleanVerifyOutput(stdout || stderr || "");
+          const brief = (cleaned || "OK").split("\n").slice(-5).join("\n");
           lines.push(`\n[verify passed: ${verify}]\n${brief}`);
         } catch (err: any) {
-          const out = ((err?.stdout || "") + "\n" + (err?.stderr || "")).trim();
-          const tail = out.split(/\r?\n/).slice(-12).join("\n");
-          lines.push(`\n[verify FAILED (exit ${err?.code ?? 1}): ${verify}]\n${tail}`);
+          const cleaned = cleanVerifyOutput((err?.stdout || "") + "\n" + (err?.stderr || ""));
+          const tail = (cleaned || err?.message || "Command failed").split("\n").slice(-12).join("\n");
+          const status = err?.killed
+            ? "TIMED OUT after 15s"
+            : `FAILED (exit ${err?.code ?? 1})`;
+          lines.push(`\n[verify ${status}: ${verify}]\n${tail}`);
         }
       }
 

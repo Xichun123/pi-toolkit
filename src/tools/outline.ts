@@ -57,17 +57,31 @@ interface FileOutline {
   symbols: OutlineSymbol[];
 }
 
-function findBraceBlockEnd(lines: string[], startIdx: number): number {
+function stripLineForBraceScan(line: string, isRust: boolean): string {
+  // Strip line comments first (note: simple heuristic; avoids common // comments)
+  let cleaned = line.replace(/\/\/.*$/, "");
+  if (isRust) {
+    // Strip Rust raw strings (r"...", r#"..."#), normal strings, and char/byte literals
+    // WITHOUT stripping lifetime annotations like 'a, 'static, or '_
+    cleaned = cleaned
+      .replace(/b?r(#*)"[\s\S]*?"\1/g, '""')
+      .replace(/b?"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/b?'(?:\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F_]+\}|.)|[^'\\])'/g, "''");
+  } else {
+    cleaned = cleaned
+      .replace(/"(?:\\.|[^"\\])*"/g, '""')
+      .replace(/'(?:\\.|[^'\\])*'/g, "''")
+      .replace(/`(?:\\.|[^`\\])*`/g, '""');
+  }
+  return cleaned;
+}
+
+function findBraceBlockEnd(lines: string[], startIdx: number, isRust = false): number {
   let depth = 0;
   let sawOpen = false;
   const maxScan = Math.min(lines.length, startIdx + 800);
   for (let i = startIdx; i < maxScan; i++) {
-    // Strip simple line comments and quoted strings for cleaner brace counting
-    const cleaned = lines[i]
-      .replace(/\/\/.*$/, "")
-      .replace(/"(?:\\.|[^"\\])*"/g, '""')
-      .replace(/'(?:\\.|[^'\\])*'/g, "''")
-      .replace(/`(?:\\.|[^`\\])*`/g, '""');
+    const cleaned = stripLineForBraceScan(lines[i], isRust);
     for (const ch of cleaned) {
       if (ch === "{") {
         depth++;
@@ -79,11 +93,82 @@ function findBraceBlockEnd(lines: string[], startIdx: number): number {
         }
       }
     }
-    if (!sawOpen && i > startIdx + 3 && /;\s*$/.test(cleaned)) {
+    if (!sawOpen && /;\s*$/.test(cleaned)) {
       return i + 1;
     }
   }
   return startIdx + 1;
+}
+
+/**
+ * Find the end line of a JS/TS arrow function (including multiline destructured React component props
+ * and implicit-return `=> (...)` JSX bodies) by locating `=>` first, then scanning its body.
+ */
+function findArrowFunctionEnd(lines: string[], startIdx: number): number {
+  const maxScan = Math.min(lines.length, startIdx + 800);
+  const sigLimit = Math.min(lines.length, startIdx + 16);
+  let arrowLine = -1;
+  let arrowCol = -1;
+
+  for (let i = startIdx; i < sigLimit; i++) {
+    const cleaned = stripLineForBraceScan(lines[i], false);
+    const idx = cleaned.indexOf("=>");
+    if (idx !== -1) {
+      arrowLine = i;
+      arrowCol = idx + 2;
+      break;
+    }
+  }
+  if (arrowLine === -1) {
+    return findBraceBlockEnd(lines, startIdx, false);
+  }
+
+  let bodyKind: "brace" | "paren" | "expr" | undefined;
+  let depth = 0;
+
+  for (let i = arrowLine; i < maxScan; i++) {
+    const cleaned = stripLineForBraceScan(lines[i], false);
+    const segment = i === arrowLine ? cleaned.slice(arrowCol) : cleaned;
+
+    if (!bodyKind) {
+      const trimmedSeg = segment.trimStart();
+      if (!trimmedSeg) continue;
+      if (trimmedSeg.startsWith("{")) bodyKind = "brace";
+      else if (trimmedSeg.startsWith("(")) bodyKind = "paren";
+      else bodyKind = "expr";
+    }
+
+    if (bodyKind === "brace" || bodyKind === "paren") {
+      const openCh = bodyKind === "brace" ? "{" : "(";
+      const closeCh = bodyKind === "brace" ? "}" : ")";
+      for (const ch of segment) {
+        if (ch === openCh) depth++;
+        else if (ch === closeCh) {
+          depth--;
+          if (depth <= 0) return i + 1;
+        }
+      }
+    } else {
+      if (/;\s*$/.test(segment) || i === arrowLine) {
+        return i + 1;
+      }
+    }
+  }
+  return arrowLine + 1;
+}
+
+function isMultilineJsArrowStart(lines: string[], startIdx: number, trimmed: string): string | undefined {
+  const m = trimmed.match(
+    /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:(?:React\.)?(?:memo|forwardRef)\s*(?:<[^>]*>)?\s*\(\s*)?(?:async\s+)?(?:<[^>]*>\s*)?\(/
+  );
+  if (!m) return undefined;
+  const sigLimit = Math.min(lines.length, startIdx + 12);
+  for (let j = startIdx; j < sigLimit; j++) {
+    const cleaned = stripLineForBraceScan(lines[j], false);
+    if (cleaned.includes("=>")) return m[1];
+    if (j > startIdx && /;\s*$/.test(cleaned)) break;
+  }
+  return undefined;
 }
 
 function outlineBraceLanguage(lines: string[], ext: string): OutlineSymbol[] {
@@ -99,6 +184,8 @@ function outlineBraceLanguage(lines: string[], ext: string): OutlineSymbol[] {
 
     let kind: string | undefined;
     let name: string | undefined;
+    let isArrowFn = false;
+    let singleLineDecl = false;
     let m: RegExpMatchArray | null;
 
     if (isJsTs) {
@@ -118,10 +205,16 @@ function outlineBraceLanguage(lines: string[], ext: string): OutlineSymbol[] {
         kind = "function";
         name = m[1];
       } else if (
-        (m = trimmed.match(/^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:async\s+)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*=>/))
+        (m = trimmed.match(
+          /^(?:export\s+)?(?:const|let|var)\s+([A-Za-z_$][\w$]*)\s*(?::[^=]+)?=\s*(?:(?:React\.)?(?:memo|forwardRef)\s*(?:<[^>]*>)?\s*\(\s*)?(?:async\s+)?(?:<[^>]*>\s*)?(?:\([^)]*\)|[A-Za-z_$][\w$]*)\s*(?::[^=>]+)?=>/
+        ))
       ) {
         kind = "function";
         name = m[1];
+        isArrowFn = true;
+      } else if ((name = isMultilineJsArrowStart(lines, i, trimmed))) {
+        kind = "function";
+        isArrowFn = true;
       } else if (
         /^\s{2,4}(?:public|private|protected|static|async|get|set|\s)*([A-Za-z_$][\w$]*)\s*\([^)]*\)\s*(?::[^{;]+)?\{/.test(raw)
       ) {
@@ -134,21 +227,42 @@ function outlineBraceLanguage(lines: string[], ext: string): OutlineSymbol[] {
     } else if (isGo) {
       if ((m = trimmed.match(/^func\s+(?:\(([^)]+)\)\s+)?([A-Za-z_][\w]*)/))) {
         kind = m[1] ? "method" : "function";
-        name = m[1] ? `(${m[1].trim().split(/\s+/).pop()}) ${m[2]}` : m[2];
-      } else if ((m = trimmed.match(/^type\s+([A-Za-z_][\w]*)\s+(struct|interface)/))) {
+        const recvType = m[1]?.trim().replace(/^[A-Za-z_][\w]*\s+/, "");
+        name = recvType ? `(${recvType}) ${m[2]}` : m[2];
+      } else if ((m = trimmed.match(/^type\s+([A-Za-z_][\w]*)(?:\[[^\]]+\])?\s+(struct|interface)\b/))) {
         kind = m[2];
         name = m[1];
+      } else if ((m = trimmed.match(/^type\s+([A-Za-z_][\w]*)(?:\[[^\]]+\])?\s+(?:=\s*)?\S+/))) {
+        kind = "type";
+        name = m[1];
+        singleLineDecl = !stripLineForBraceScan(raw, false).includes("{");
       }
     } else if (isRust) {
-      if ((m = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][\w]*)/))) {
+      if (
+        (m = trimmed.match(
+          /^(?:pub(?:\([^)]*\))?\s+)?(?:default\s+)?(?:const\s+)?(?:async\s+)?(?:unsafe\s+)?(?:extern\s+(?:"[^"]*"\s+)?)?fn\s+([A-Za-z_][\w]*)/
+        ))
+      ) {
         kind = "fn";
         name = m[1];
-      } else if ((m = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(struct|enum|trait|mod)\s+([A-Za-z_][\w]*)/))) {
+      } else if ((m = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(?:unsafe\s+)?(struct|enum|trait|mod)\s+([A-Za-z_][\w]*)/))) {
         kind = m[1];
         name = m[2];
-      } else if ((m = trimmed.match(/^impl(?:<[^>]*>)?\s+([^{]+)/))) {
+      } else if ((m = trimmed.match(/^(?:unsafe\s+)?impl(?:<[^>]*>)?\s+([^{]+)/))) {
         kind = "impl";
         name = m[1].trim();
+      } else if ((m = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?type\s+([A-Za-z_][\w]*)/))) {
+        kind = "type";
+        name = m[1];
+      } else if ((m = trimmed.match(/^macro_rules!\s+([A-Za-z_][\w]*)/))) {
+        kind = "macro";
+        name = m[1];
+      } else if (
+        raw.length - raw.trimStart().length <= 4 &&
+        (m = trimmed.match(/^(?:pub(?:\([^)]*\))?\s+)?(const|static)(?:\s+mut)?\s+([A-Za-z_][\w]*)\s*:/))
+      ) {
+        kind = m[1];
+        name = m[2];
       }
     } else {
       // Java / Kotlin / C# / C / C++ / Swift / PHP
@@ -164,7 +278,11 @@ function outlineBraceLanguage(lines: string[], ext: string): OutlineSymbol[] {
     }
 
     if (kind && name) {
-      const endLine = findBraceBlockEnd(lines, i);
+      const endLine = singleLineDecl
+        ? i + 1
+        : isArrowFn
+          ? findArrowFunctionEnd(lines, i)
+          : findBraceBlockEnd(lines, i, isRust);
       symbols.push({ kind, name, startLine: i + 1, endLine });
     }
   }

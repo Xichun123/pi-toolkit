@@ -25,6 +25,116 @@ const SKIP_DIRS = new Set([
   ".turbo",
 ]);
 
+export const DEFAULT_LOCKFILE_EXCLUDES = [
+  "package-lock.json",
+  "npm-shrinkwrap.json",
+  "yarn.lock",
+  "pnpm-lock.yaml",
+  "bun.lock",
+  "bun.lockb",
+  "Cargo.lock",
+  "poetry.lock",
+  "Pipfile.lock",
+  "uv.lock",
+  "composer.lock",
+  "Gemfile.lock",
+  "go.sum",
+  "flake.lock",
+  "Podfile.lock",
+  "mix.lock",
+  "pubspec.lock",
+  "packages.lock.json",
+] as const;
+
+export const DEFAULT_MINIFIED_EXCLUDES = [
+  "*.min.js",
+  "*.min.mjs",
+  "*.min.cjs",
+  "*.min.css",
+] as const;
+
+export const DEFAULT_SOURCEMAP_EXCLUDES = ["*.map"] as const;
+
+const LOCKFILE_BASENAMES = new Set(DEFAULT_LOCKFILE_EXCLUDES.map((name) => name.toLowerCase()));
+
+interface NoiseExcludePolicy {
+  excludeLockfiles: boolean;
+  excludeMinified: boolean;
+  excludeSourcemaps: boolean;
+}
+
+function resolveNoiseExcludePolicy(searchRootIsFile: boolean, glob?: string): NoiseExcludePolicy {
+  if (searchRootIsFile) {
+    return { excludeLockfiles: false, excludeMinified: false, excludeSourcemaps: false };
+  }
+  const g = (glob ?? "").toLowerCase();
+  return {
+    excludeLockfiles: !(g.includes("lock") || g.includes("shrinkwrap") || g.includes("go.sum")),
+    excludeMinified: !(g.includes(".min.") || g.includes("min.")),
+    excludeSourcemaps: !(g.includes(".map") || /\bmap\b/.test(g)),
+  };
+}
+
+function getDefaultNoiseGlobs(policy: NoiseExcludePolicy): string[] {
+  const globs: string[] = [];
+  if (policy.excludeLockfiles) globs.push(...DEFAULT_LOCKFILE_EXCLUDES);
+  if (policy.excludeMinified) globs.push(...DEFAULT_MINIFIED_EXCLUDES);
+  if (policy.excludeSourcemaps) globs.push(...DEFAULT_SOURCEMAP_EXCLUDES);
+  return globs;
+}
+
+function isDefaultNoisyPath(relPath: string, policy: NoiseExcludePolicy): boolean {
+  const base = basename(relPath).toLowerCase();
+  if (policy.excludeLockfiles && LOCKFILE_BASENAMES.has(base)) return true;
+  if (policy.excludeMinified && /\.min\.(?:m?js|cjs|css)$/.test(base)) return true;
+  if (policy.excludeSourcemaps && base.endsWith(".map")) return true;
+  return false;
+}
+
+function globToRegExp(glob: string): RegExp {
+  const normalized = glob.replace(/\\/g, "/");
+  let re = "";
+  for (let i = 0; i < normalized.length; i++) {
+    const ch = normalized[i];
+    if (ch === "*") {
+      if (normalized[i + 1] === "*") {
+        re += normalized[i + 2] === "/" ? "(?:.*/)?" : ".*";
+        i += normalized[i + 2] === "/" ? 2 : 1;
+      } else {
+        re += "[^/]*";
+      }
+    } else if (ch === "?") {
+      re += "[^/]";
+    } else {
+      re += escapeRegExp(ch);
+    }
+  }
+  // Match basename when glob has no path separator, otherwise match full relative path
+  return normalized.includes("/") ? new RegExp(`^${re}$`, "i") : new RegExp(`(?:^|/)${re}$`, "i");
+}
+
+function classifyRgExit2Stderr(stderr: string): "fatal" | "io_warning" {
+  if (!stderr.trim()) return "fatal";
+  if (
+    /regex parse error|error parsing glob|invalid|unrecognized|flag\s+.*requires|unexpected argument/i.test(stderr)
+  ) {
+    return "fatal";
+  }
+  if (
+    /os error (?:1|2|5|13|20|40|62)\b|permission denied|access is denied|operation not permitted|no such file or directory|too many levels of symbolic links|EACCES|EPERM|ENOENT|ELOOP|权限/i.test(
+      stderr
+    )
+  ) {
+    return "io_warning";
+  }
+  return "fatal";
+}
+
+function isIgnorableFsError(err: any): boolean {
+  const code = err?.code;
+  return code === "EACCES" || code === "EPERM" || code === "ENOENT" || code === "ENOTDIR" || code === "ELOOP";
+}
+
 const searchSchema = Type.Object({
   query: Type.String({ description: "Search pattern (regex or literal for content mode; name/substring/glob for files mode)" }),
   mode: Type.Optional(StringEnum(["content", "files"] as const, { description: "'content' searches inside files (default); 'files' finds file paths by name" })),
@@ -194,6 +304,7 @@ async function searchContentWithRg(
   rgBin: string,
   searchRoot: string,
   cwd: string,
+  policy: NoiseExcludePolicy,
   params: {
     query: string;
     glob?: string;
@@ -201,13 +312,16 @@ async function searchContentWithRg(
     literal?: boolean;
     caseSensitive?: boolean;
   }
-): Promise<RawMatch[]> {
+): Promise<{ matches: RawMatch[]; warning?: string }> {
   const args = ["--json", "--no-heading", "--max-count", "30", "--max-filesize", "2M"];
   if (params.literal) args.push("--fixed-strings");
   if (params.caseSensitive === true) args.push("--case-sensitive");
   else if (params.caseSensitive === false) args.push("--ignore-case");
   else args.push("--smart-case");
 
+  for (const noisy of getDefaultNoiseGlobs(policy)) {
+    args.push("-g", `!${noisy}`);
+  }
   if (params.glob) args.push("-g", params.glob);
   if (params.exclude) {
     for (const ex of params.exclude) {
@@ -217,6 +331,7 @@ async function searchContentWithRg(
   args.push("--", params.query, searchRoot);
 
   let stdout = "";
+  let warning: string | undefined;
   try {
     const res = await execFileAsync(rgBin, args, {
       cwd,
@@ -226,11 +341,23 @@ async function searchContentWithRg(
     stdout = res.stdout;
   } catch (err: any) {
     // rg exits with code 1 when no matches found
-    if (err?.code === 1) return [];
-    if (typeof err?.stdout === "string" && err.stdout.length > 0) {
-      stdout = err.stdout;
+    if (err?.code === 1) return { matches: [] };
+    const stderr = typeof err?.stderr === "string" ? err.stderr : "";
+    const partialStdout = typeof err?.stdout === "string" ? err.stdout : "";
+    const stderrKind = classifyRgExit2Stderr(stderr);
+
+    if (err?.code === 2 && stderrKind === "fatal") {
+      throw new Error(`rg search failed: ${stderr.trim() || err?.message || String(err)}`);
+    }
+    if (partialStdout.length > 0) {
+      stdout = partialStdout;
+      if (stderr.trim()) {
+        warning = "Some unreadable or broken paths were skipped during search.";
+      }
+    } else if (err?.code === 2 && stderrKind === "io_warning") {
+      return { matches: [], warning: "Some unreadable or broken paths were skipped during search." };
     } else {
-      throw new Error(`rg search failed: ${err?.stderr || err?.message || String(err)}`);
+      throw new Error(`rg search failed: ${stderr.trim() || err?.message || String(err)}`);
     }
   }
 
@@ -252,20 +379,47 @@ async function searchContentWithRg(
       // Skip non-JSON lines
     }
   }
-  return matches;
+  return { matches, warning };
 }
 
-async function walkFilesFallback(dir: string, cwd: string, out: string[], limit = 3000): Promise<void> {
+async function walkFilesFallback(
+  dir: string,
+  cwd: string,
+  out: string[],
+  limit = 3000,
+  stats = { skipped: 0 }
+): Promise<void> {
   if (out.length >= limit) return;
-  const entries = await readdir(dir, { withFileTypes: true });
+  let entries;
+  try {
+    entries = await readdir(dir, { withFileTypes: true });
+  } catch (err: any) {
+    if (isIgnorableFsError(err)) {
+      stats.skipped++;
+      return;
+    }
+    throw err;
+  }
   for (const d of entries) {
     if (out.length >= limit) break;
     if (SKIP_DIRS.has(d.name)) continue;
     const full = join(dir, d.name);
     if (d.isDirectory()) {
-      await walkFilesFallback(full, cwd, out, limit);
+      await walkFilesFallback(full, cwd, out, limit, stats);
     } else if (d.isFile()) {
       out.push(relative(cwd, full));
+    } else if (d.isSymbolicLink()) {
+      // Gracefully skip broken or unreadable symlinks without failing the walk
+      try {
+        const targetStat = await stat(full);
+        if (targetStat.isFile()) {
+          out.push(relative(cwd, full));
+        }
+      } catch (err: any) {
+        if (isIgnorableFsError(err)) {
+          stats.skipped++;
+        }
+      }
     }
   }
 }
@@ -273,15 +427,20 @@ async function walkFilesFallback(dir: string, cwd: string, out: string[], limit 
 async function searchContentFallback(
   searchRoot: string,
   cwd: string,
-  params: { query: string; literal?: boolean; caseSensitive?: boolean }
-): Promise<RawMatch[]> {
-  const info = await stat(searchRoot);
+  searchRootIsFile: boolean,
+  policy: NoiseExcludePolicy,
+  params: { query: string; glob?: string; exclude?: string[]; literal?: boolean; caseSensitive?: boolean }
+): Promise<{ matches: RawMatch[]; warning?: string }> {
   const files: string[] = [];
-  if (info.isFile()) {
-    files.push(relative(cwd, searchRoot));
+  const walkStats = { skipped: 0 };
+  if (searchRootIsFile) {
+    files.push(relative(cwd, searchRoot) || basename(searchRoot));
   } else {
-    await walkFilesFallback(searchRoot, cwd, files, 2000);
+    await walkFilesFallback(searchRoot, cwd, files, 2000, walkStats);
   }
+
+  const includeRe = params.glob ? globToRegExp(params.glob) : undefined;
+  const excludeRes = (params.exclude ?? []).map((ex) => globToRegExp(ex.replace(/^!/, "")));
 
   const hasUpper = /[A-Z]/.test(params.query);
   const flags = params.caseSensitive === true ? "" : params.caseSensitive === false ? "i" : hasUpper ? "" : "i";
@@ -290,6 +449,11 @@ async function searchContentFallback(
   const matches: RawMatch[] = [];
   for (const relPath of files) {
     if (matches.length >= 2000) break;
+    const posixRel = relPath.replace(/\\/g, "/");
+    if (isDefaultNoisyPath(posixRel, policy)) continue;
+    if (includeRe && !includeRe.test(posixRel)) continue;
+    if (excludeRes.some((re) => re.test(posixRel))) continue;
+
     const full = resolve(cwd, relPath);
     try {
       const st = await stat(full);
@@ -305,18 +469,23 @@ async function searchContentFallback(
           if (fileHits >= 20) break;
         }
       }
-    } catch {
-      // Skip unreadable files
+    } catch (err: any) {
+      if (isIgnorableFsError(err)) {
+        walkStats.skipped++;
+      }
     }
   }
-  return matches;
+  return {
+    matches,
+    warning: walkStats.skipped > 0 ? "Some unreadable or broken paths were skipped during search." : undefined,
+  };
 }
 
 async function searchFilesMode(
   searchRoot: string,
   cwd: string,
   params: { query: string; glob?: string; exclude?: string[]; caseSensitive?: boolean }
-): Promise<{ engine: string; files: string[] }> {
+): Promise<{ engine: string; files: string[]; warning?: string }> {
   const bins = resolveBinaries();
 
   if (bins.fd) {
@@ -333,7 +502,7 @@ async function searchFilesMode(
     }
     args.push("--", params.glob ?? params.query, searchRoot);
     try {
-      const { stdout } = await execFileAsync(bins.fd, args, {
+      const { stdout, stderr } = await execFileAsync(bins.fd, args, {
         cwd,
         timeout: 10000,
         maxBuffer: 4 * 1024 * 1024,
@@ -343,17 +512,39 @@ async function searchFilesMode(
         .map((s) => s.trim())
         .filter(Boolean)
         .map((p) => relative(cwd, resolve(cwd, p)) || basename(p));
-      return { engine: "fd", files };
-    } catch {
-      // Fall through to fallback
+      return {
+        engine: "fd",
+        files,
+        warning: stderr.trim() ? "Some unreadable or broken paths were skipped during search." : undefined,
+      };
+    } catch (err: any) {
+      const partialStdout = typeof err?.stdout === "string" ? err.stdout : "";
+      if (partialStdout.trim().length > 0) {
+        const files = partialStdout
+          .split(/\r?\n/)
+          .map((s: string) => s.trim())
+          .filter(Boolean)
+          .map((p: string) => relative(cwd, resolve(cwd, p)) || basename(p));
+        return {
+          engine: "fd",
+          files,
+          warning: "Some unreadable or broken paths were skipped during search.",
+        };
+      }
+      // Fall through to resilient JS fallback
     }
   }
 
   const allFiles: string[] = [];
-  await walkFilesFallback(searchRoot, cwd, allFiles, 4000);
+  const walkStats = { skipped: 0 };
+  await walkFilesFallback(searchRoot, cwd, allFiles, 4000, walkStats);
   const q = params.query.toLowerCase();
   const filtered = allFiles.filter((f) => f.toLowerCase().includes(q));
-  return { engine: "js-fallback", files: filtered };
+  return {
+    engine: "js-fallback",
+    files: filtered,
+    warning: walkStats.skipped > 0 ? "Some unreadable or broken paths were skipped during search." : undefined,
+  };
 }
 
 export function createRankedSearchTool(): ToolDefinition<typeof searchSchema> {
@@ -377,9 +568,15 @@ export function createRankedSearchTool(): ToolDefinition<typeof searchSchema> {
       const maxFiles = Math.min(Math.max(1, Math.floor(params.maxFiles ?? 12)), 50);
       const maxMatchesPerFile = Math.min(Math.max(1, Math.floor(params.maxMatchesPerFile ?? 4)), 15);
       const searchRoot = params.path ? resolve(cwd, params.path) : cwd;
+      let rootInfo;
+      try {
+        rootInfo = await stat(searchRoot);
+      } catch (err: any) {
+        throw new Error(`Search path not accessible (${params.path ?? "."}): ${err?.message || String(err)}`);
+      }
 
       if (mode === "files") {
-        const { engine, files } = await searchFilesMode(searchRoot, cwd, params);
+        const { engine, files, warning } = await searchFilesMode(searchRoot, cwd, params);
         const qLower = params.query.toLowerCase();
 
         const ranked: RankedFile[] = files
@@ -400,6 +597,7 @@ export function createRankedSearchTool(): ToolDefinition<typeof searchSchema> {
                 ...shown.map((f) => (f.isTest ? `${f.path} [test]` : f.path)),
                 ...(truncated ? [`... (+${ranked.length - shown.length} more files; narrow query/path or increase maxFiles)`] : []),
               ];
+        if (warning) textLines.push(`Note: ${warning}`);
 
         return {
           content: [{ type: "text", text: textLines.join("\n") }],
@@ -423,19 +621,29 @@ export function createRankedSearchTool(): ToolDefinition<typeof searchSchema> {
       }
 
       // Content search mode
+      const searchRootIsFile = rootInfo.isFile();
+      const noisePolicy = resolveNoiseExcludePolicy(searchRootIsFile, params.glob);
       const bins = resolveBinaries();
       let engine = "js-fallback";
       let rawMatches: RawMatch[];
+      let warning: string | undefined;
       if (bins.rg) {
         engine = "rg";
-        rawMatches = await searchContentWithRg(bins.rg, searchRoot, cwd, params);
+        const res = await searchContentWithRg(bins.rg, searchRoot, cwd, noisePolicy, params);
+        rawMatches = res.matches;
+        warning = res.warning;
       } else {
-        rawMatches = await searchContentFallback(searchRoot, cwd, params);
+        const res = await searchContentFallback(searchRoot, cwd, searchRootIsFile, noisePolicy, params);
+        rawMatches = res.matches;
+        warning = res.warning;
       }
 
       if (rawMatches.length === 0) {
+        const noMatchText = warning
+          ? `No matches for "${params.query}" (engine: ${engine}).\nNote: ${warning}`
+          : `No matches for "${params.query}" (engine: ${engine}).`;
         return {
-          content: [{ type: "text", text: `No matches for "${params.query}" (engine: ${engine}).` }],
+          content: [{ type: "text", text: noMatchText }],
           details: undefined,
           structuredContent: {
             mode,
@@ -517,6 +725,9 @@ export function createRankedSearchTool(): ToolDefinition<typeof searchSchema> {
 
       if (byteBudgetHit || totalFiles > shownFiles.length) {
         outLines.push(`... (output capped; narrow path/glob or use output="files" to inspect remaining files)`);
+      }
+      if (warning) {
+        outLines.push(`Note: ${warning}`);
       }
 
       return {
