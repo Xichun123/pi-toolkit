@@ -8,7 +8,10 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { aliasArgs, coerceNumericStringField, EDIT_ITEM_ALIASES, PATH_ALIASES } from "../arg-aliases.js";
 import { ContentLedger, normalizeLF, stripBom } from "../ledger.js";
+
+const EDIT_DIFF_MAX_CHARS = 3_000;
 
 const execAsync = promisify(exec);
 
@@ -531,18 +534,125 @@ function normalizeEditInput(input: any): {
   throw new Error("Invalid edit arguments: provide either { path, edits } or { files: [{ path, edits }] }.");
 }
 
+function prepareEditItem(item: unknown): unknown {
+  let out = aliasArgs(item, EDIT_ITEM_ALIASES);
+  out = coerceNumericStringField(out, "startLine");
+  out = coerceNumericStringField(out, "endLine");
+  out = coerceNumericStringField(out, "expectedReplacements");
+  return out;
+}
+
+function normalizeEditsArray(rawEdits: unknown): unknown {
+  let edits = rawEdits;
+  if (typeof edits === "string") {
+    try {
+      edits = JSON.parse(edits);
+    } catch {
+      return rawEdits;
+    }
+  }
+  if (edits && !Array.isArray(edits) && typeof edits === "object") {
+    const mapped = prepareEditItem(edits) as Record<string, unknown>;
+    if (typeof mapped.oldText === "string" && typeof mapped.newText === "string") {
+      return [mapped];
+    }
+  }
+  if (Array.isArray(edits)) {
+    return edits.map(prepareEditItem);
+  }
+  return edits;
+}
+
+export function prepareEditArguments(raw: unknown): any {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
+    return raw;
+  }
+  let out = aliasArgs(raw, {
+    ...PATH_ALIASES,
+    ...EDIT_ITEM_ALIASES,
+    dry_run: "dryRun",
+    best_effort: "bestEffort",
+    expected_rev: "expectedRev",
+  }) as Record<string, unknown>;
+
+  if (Array.isArray(out.files)) {
+    out = {
+      ...out,
+      files: out.files.map((entry) => {
+        if (!entry || typeof entry !== "object" || Array.isArray(entry)) return entry;
+        let group = aliasArgs(entry, {
+          ...PATH_ALIASES,
+          ...EDIT_ITEM_ALIASES,
+          expected_rev: "expectedRev",
+        }) as Record<string, unknown>;
+        if (group.edits !== undefined) {
+          group = { ...group, edits: normalizeEditsArray(group.edits) };
+        }
+        if (typeof group.oldText === "string" && typeof group.newText === "string") {
+          const item: Record<string, unknown> = { oldText: group.oldText, newText: group.newText };
+          if (group.startLine !== undefined) item.startLine = group.startLine;
+          if (group.endLine !== undefined) item.endLine = group.endLine;
+          if (group.replaceAll !== undefined) item.replaceAll = group.replaceAll;
+          if (group.expectedReplacements !== undefined) item.expectedReplacements = group.expectedReplacements;
+          const existing = Array.isArray(group.edits) ? [...group.edits] : [];
+          existing.push(prepareEditItem(item));
+          const {
+            oldText: _oldText,
+            newText: _newText,
+            startLine: _startLine,
+            endLine: _endLine,
+            replaceAll: _replaceAll,
+            expectedReplacements: _expectedReplacements,
+            ...rest
+          } = group;
+          group = { ...rest, edits: existing };
+        }
+        return group;
+      }),
+    };
+    return out;
+  }
+
+  if (out.edits !== undefined) {
+    out = { ...out, edits: normalizeEditsArray(out.edits) };
+  }
+
+  if (typeof out.oldText === "string" && typeof out.newText === "string") {
+    const item: Record<string, unknown> = { oldText: out.oldText, newText: out.newText };
+    if (out.startLine !== undefined) item.startLine = out.startLine;
+    if (out.endLine !== undefined) item.endLine = out.endLine;
+    if (out.replaceAll !== undefined) item.replaceAll = out.replaceAll;
+    if (out.expectedReplacements !== undefined) item.expectedReplacements = out.expectedReplacements;
+    const existing = Array.isArray(out.edits) ? [...out.edits] : [];
+    existing.push(prepareEditItem(item));
+    const {
+      oldText: _oldText,
+      newText: _newText,
+      startLine: _startLine,
+      endLine: _endLine,
+      replaceAll: _replaceAll,
+      expectedReplacements: _expectedReplacements,
+      ...rest
+    } = out;
+    out = { ...rest, edits: existing };
+  }
+
+  return out;
+}
+
 export function createEnhancedEditTool(ledger: ContentLedger): ToolDefinition<typeof editSchema> {
   return {
     name: "edit",
     label: "edit",
     description:
-      "Make precise, atomic file edits for one file ({ path, edits }) or multiple files ({ files: [...] }). Supports startLine/endLine disambiguation, replaceAll + expectedReplacements, SHA-256 external-change protection, dryRun preview, self-healing error snippets, and optional post-edit verify command.",
+      "Make precise, atomic file edits for one file ({ path, edits }) or multiple files ({ files: [...] }). Supports startLine/endLine disambiguation, replaceAll + expectedReplacements, SHA-256 external-change protection, dryRun preview, self-healing error snippets, and optional post-edit verify command. Returns a compact diff with line numbers.",
     promptSnippet: "Make precise atomic edits (single or multi-file, line-range disambiguation, replaceAll, dryRun, conflict checks)",
     promptGuidelines: [
       "Use edit for targeted changes. For edits spanning multiple files, pass files:[...] to execute them atomically in one call.",
-      "Never include 'N| ' line-number prefixes from read output inside oldText. If text repeats in a file, pass startLine/endLine or replaceAll=true. A successful edit already verifies the write and reports changed lines; do not re-read solely to verify.",
+      "Never include 'N| ' line-number prefixes from read output inside oldText. If text repeats in a file, pass startLine/endLine or replaceAll=true. A successful edit already verifies the write and returns changed lines; do not re-read solely to verify.",
     ],
     parameters: editSchema,
+    prepareArguments: prepareEditArguments,
 
     async execute(_toolCallId, rawInput, signal, _onUpdate, ctx) {
       const cwd = ctx.cwd;
@@ -640,6 +750,14 @@ export function createEnhancedEditTool(ledger: ContentLedger): ToolDefinition<ty
         for (const f of failures) {
           lines.push(`- ${f.path}: ${f.error}`);
         }
+      }
+
+      if (combinedDiff) {
+        const diffSnippet =
+          combinedDiff.length > EDIT_DIFF_MAX_CHARS
+            ? `${combinedDiff.slice(0, EDIT_DIFF_MAX_CHARS)}\n[... diff truncated at ${EDIT_DIFF_MAX_CHARS} chars; use read to inspect the rest]`
+            : combinedDiff;
+        lines.push("Changed lines (- old, + new):", diffSnippet);
       }
 
       // Optional short verify command (defaults CI=1 & strips ANSI/progress noise)

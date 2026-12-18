@@ -12,6 +12,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { aliasArgs, coerceNumericStringField, PATH_ALIASES } from "../arg-aliases.js";
 import { resolveBinaries } from "../binaries.js";
 import { ContentLedger, normalizeLF, stripBom } from "../ledger.js";
 
@@ -151,6 +152,24 @@ async function readDirectory(absolutePath: string, displayPath: string, limit?: 
   };
 }
 
+export function prepareReadArguments(args: unknown): any {
+  let out = aliasArgs(args, {
+    ...PATH_ALIASES,
+    start_line: "offset",
+    startLine: "offset",
+    line: "offset",
+    lines: "limit",
+    max_lines: "limit",
+    maxLines: "limit",
+    tail_lines: "tailLines",
+    line_numbers: "lineNumbers",
+  });
+  out = coerceNumericStringField(out, "offset");
+  out = coerceNumericStringField(out, "limit");
+  out = coerceNumericStringField(out, "tailLines");
+  return out;
+}
+
 export function createEnhancedReadTool(ledger: ContentLedger): ToolDefinition<typeof readSchema> {
   return {
     name: "read",
@@ -163,6 +182,7 @@ export function createEnhancedReadTool(ledger: ContentLedger): ToolDefinition<ty
     ],
     parameters: readSchema,
     outputSchema: readOutputSchema,
+    prepareArguments: prepareReadArguments,
 
     async execute(toolCallId, params, signal, onUpdate, ctx) {
       const cwd = ctx.cwd;
@@ -179,11 +199,31 @@ export function createEnhancedReadTool(ledger: ContentLedger): ToolDefinition<ty
         };
       }
 
-      // 2. Image files -> delegate to Pi's native read tool for exact resizing & model checks
+      // 2. Image files -> delegate to Pi's native read tool for exact resizing & model checks,
+      //    while tagging the text block with the file path so multi-image reads stay unambiguous.
       const imageMime = await detectSupportedImageMimeTypeFromFile(absolutePath);
       if (imageMime) {
         const nativeRead = createReadToolDefinition(cwd);
-        return nativeRead.execute(toolCallId, { path: params.path }, signal, onUpdate, ctx);
+        const res = await nativeRead.execute(toolCallId, { path: params.path }, signal, onUpdate, ctx);
+        const content = res.content.map((block: any) =>
+          block.type === "text" && typeof block.text === "string" && block.text.startsWith("Read image file [")
+            ? { ...block, text: block.text.replace(/^Read image file \[/, `Image ${params.path} [`) }
+            : block
+        );
+        let structuredContent = res.structuredContent;
+        if (
+          structuredContent &&
+          typeof structuredContent === "object" &&
+          (structuredContent as any).type === "image" &&
+          typeof (structuredContent as any).note === "string" &&
+          (structuredContent as any).note.startsWith("Read image file [")
+        ) {
+          structuredContent = {
+            ...(structuredContent as any),
+            note: (structuredContent as any).note.replace(/^Read image file \[/, `Image ${params.path} [`),
+          };
+        }
+        return { ...res, content, structuredContent };
       }
 
       // 3. PDF files

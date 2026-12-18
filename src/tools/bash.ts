@@ -13,6 +13,7 @@ import {
   type ToolDefinition,
 } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { aliasArgs, coerceNumericStringField } from "../arg-aliases.js";
 import {
   BackgroundTaskManager,
   killProcessTree,
@@ -57,6 +58,229 @@ export class ForegroundBashTracker {
     }
     return null;
   }
+}
+
+/**
+ * Collapse carriage-return overwrites (progress bars, spinners) while preserving normal newlines.
+ * Keeps what a terminal would display: the last non-empty segment after `\r` on each line.
+ */
+export function collapseCarriageReturns(text: string): string {
+  if (!text.includes("\r")) return text;
+  return text
+    .replace(/\r\n/g, "\n")
+    .split("\n")
+    .map((line) => {
+      if (!line.includes("\r")) return line;
+      const parts = line.split("\r");
+      for (let i = parts.length - 1; i >= 0; i--) {
+        if (parts[i] !== "") return parts[i];
+      }
+      return "";
+    })
+    .join("\n");
+}
+
+export interface HeadTailTruncationResult {
+  content: string;
+  truncated: boolean;
+  truncatedBy: "lines" | "bytes" | null;
+  totalLines: number;
+  totalBytes: number;
+  outputLines: number;
+  outputBytes: number;
+  headLines: number;
+  tailLines: number;
+  omittedLines: number;
+  omittedBytes: number;
+  maxLines: number;
+  maxBytes: number;
+}
+
+/**
+ * Truncate long command output keeping ~1/3 head and ~2/3 tail on line boundaries
+ * so both the first root-cause error (often near the start) and the final status/error
+ * (at the end) stay visible.
+ */
+export function truncateHeadTail(
+  text: string,
+  options: { maxLines?: number; maxBytes?: number; fullOutputPath?: string; fullOutputError?: string } = {}
+): HeadTailTruncationResult {
+  const maxLines = Math.max(3, options.maxLines ?? DEFAULT_MAX_LINES);
+  const maxBytes = Math.max(64, options.maxBytes ?? DEFAULT_MAX_BYTES);
+  const totalBytes = Buffer.byteLength(text, "utf-8");
+  const lines = text.length === 0 ? [] : text.split("\n");
+  // Avoid counting a single trailing empty element produced by a final newline as an extra line
+  const hasTrailingNewline = text.endsWith("\n");
+  const logicalLines = hasTrailingNewline ? lines.slice(0, -1) : lines;
+  const totalLines = logicalLines.length;
+
+  if (totalLines <= maxLines && totalBytes <= maxBytes) {
+    return {
+      content: text,
+      truncated: false,
+      truncatedBy: null,
+      totalLines,
+      totalBytes,
+      outputLines: totalLines,
+      outputBytes: totalBytes,
+      headLines: totalLines,
+      tailLines: 0,
+      omittedLines: 0,
+      omittedBytes: 0,
+      maxLines,
+      maxBytes,
+    };
+  }
+
+  const truncatedBy: "lines" | "bytes" = totalBytes > maxBytes ? "bytes" : "lines";
+
+  // Single-line (or ultra-long-line) fallback: slice directly by byte budget on head/tail
+  if (totalLines <= 1) {
+    const headBudget = Math.floor(maxBytes / 3);
+    const tailBudget = maxBytes - headBudget;
+    const buf = Buffer.from(text, "utf-8");
+    const headStr = buf.subarray(0, headBudget).toString("utf-8");
+    const tailStr = buf.subarray(Math.max(headBudget, buf.length - tailBudget)).toString("utf-8");
+    const omittedBytes = Math.max(0, totalBytes - Buffer.byteLength(headStr, "utf-8") - Buffer.byteLength(tailStr, "utf-8"));
+    const where = options.fullOutputPath
+      ? ` Full output: ${options.fullOutputPath}`
+      : options.fullOutputError
+        ? ` Could not save full output: ${options.fullOutputError}`
+        : "";
+    const marker = `\n[... ${formatSize(omittedBytes)} omitted from single long line (${formatSize(maxBytes)} limit).${where} ...]\n`;
+    const content = `${headStr}${marker}${tailStr}`;
+    return {
+      content,
+      truncated: true,
+      truncatedBy,
+      totalLines,
+      totalBytes,
+      outputLines: 1,
+      outputBytes: Buffer.byteLength(content, "utf-8"),
+      headLines: 1,
+      tailLines: 0,
+      omittedLines: 0,
+      omittedBytes,
+      maxLines,
+      maxBytes,
+    };
+  }
+
+  const headMaxLines = Math.max(1, Math.floor(maxLines / 3));
+  const tailMaxLines = Math.max(1, maxLines - headMaxLines);
+  const headMaxBytes = Math.floor(maxBytes / 3);
+  const tailMaxBytes = maxBytes - headMaxBytes;
+
+  // Collect head lines within line and byte budgets
+  const headCollected: string[] = [];
+  let headBytes = 0;
+  for (let i = 0; i < logicalLines.length && headCollected.length < headMaxLines; i++) {
+    const line = logicalLines[i];
+    const lineBytes = Buffer.byteLength(line, "utf-8") + (headCollected.length > 0 ? 1 : 0);
+    if (headBytes + lineBytes > headMaxBytes) {
+      if (headCollected.length === 0) {
+        // First line alone exceeds head byte budget: keep a prefix slice
+        headCollected.push(Buffer.from(line, "utf-8").subarray(0, headMaxBytes).toString("utf-8"));
+        headBytes = headMaxBytes;
+      }
+      break;
+    }
+    headCollected.push(line);
+    headBytes += lineBytes;
+  }
+
+  // Collect tail lines from the end without overlapping head
+  const tailCollectedRev: string[] = [];
+  let tailBytes = 0;
+  const minTailIdx = headCollected.length;
+  for (let i = logicalLines.length - 1; i >= minTailIdx && tailCollectedRev.length < tailMaxLines; i--) {
+    const line = logicalLines[i];
+    const lineBytes = Buffer.byteLength(line, "utf-8") + (tailCollectedRev.length > 0 ? 1 : 0);
+    if (tailBytes + lineBytes > tailMaxBytes) {
+      if (tailCollectedRev.length === 0) {
+        const lineBuf = Buffer.from(line, "utf-8");
+        tailCollectedRev.push(lineBuf.subarray(Math.max(0, lineBuf.length - tailMaxBytes)).toString("utf-8"));
+        tailBytes = tailMaxBytes;
+      }
+      break;
+    }
+    tailCollectedRev.push(line);
+    tailBytes += lineBytes;
+  }
+  const tailCollected = tailCollectedRev.reverse();
+
+  const headCount = headCollected.length;
+  const tailCount = tailCollected.length;
+  const omittedLines = Math.max(0, totalLines - headCount - tailCount);
+  const keptBytes = headBytes + tailBytes;
+  const omittedBytes = Math.max(0, totalBytes - keptBytes);
+
+  // If budgets actually fit everything without omission, return original
+  if (omittedLines === 0 && omittedBytes === 0) {
+    return {
+      content: text,
+      truncated: false,
+      truncatedBy: null,
+      totalLines,
+      totalBytes,
+      outputLines: totalLines,
+      outputBytes: totalBytes,
+      headLines: totalLines,
+      tailLines: 0,
+      omittedLines: 0,
+      omittedBytes: 0,
+      maxLines,
+      maxBytes,
+    };
+  }
+
+  const firstOmitted = headCount + 1;
+  const lastOmitted = Math.max(firstOmitted, totalLines - tailCount);
+  const limitNote = truncatedBy === "bytes" ? `${formatSize(maxBytes)} limit` : `${maxLines} lines limit`;
+  const where = options.fullOutputPath
+    ? ` Full output (${totalLines} lines): ${options.fullOutputPath}. Search with search(path="${options.fullOutputPath}", query=...) or read with offset/limit.`
+    : options.fullOutputError
+      ? ` Could not save full output: ${options.fullOutputError}.`
+      : "";
+  const marker = `[... ${omittedLines} lines (${formatSize(omittedBytes)}) omitted: lines ${firstOmitted}-${lastOmitted} of ${totalLines} (${limitNote}).${where} ...]`;
+
+  const parts: string[] = [];
+  if (headCollected.length > 0) parts.push(headCollected.join("\n"));
+  parts.push(marker);
+  if (tailCollected.length > 0) parts.push(tailCollected.join("\n"));
+  const content = parts.join("\n");
+
+  return {
+    content,
+    truncated: true,
+    truncatedBy,
+    totalLines,
+    totalBytes,
+    outputLines: headCount + tailCount,
+    outputBytes: Buffer.byteLength(content, "utf-8"),
+    headLines: headCount,
+    tailLines: tailCount,
+    omittedLines,
+    omittedBytes,
+    maxLines,
+    maxBytes,
+  };
+}
+
+export function prepareBashArguments(args: unknown): any {
+  let out = aliasArgs(args, {
+    cmd: "command",
+    script: "command",
+    timeout_seconds: "timeout",
+    timeoutSeconds: "timeout",
+    timeout_sec: "timeout",
+    yield_after_sec: "yieldAfterSec",
+    run_in_background: "runInBackground",
+    wake_prompt: "wakePrompt",
+  });
+  out = coerceNumericStringField(out, "timeout");
+  out = coerceNumericStringField(out, "yieldAfterSec");
+  return out;
 }
 
 /**
@@ -162,7 +386,7 @@ export function createEnhancedBashTool(
     name: "bash",
     label: "bash",
     description:
-      `Execute a bash command in the current working directory. Commands finishing within yieldAfterSec (default ${DEFAULT_YIELD_AFTER_SEC}s) return inline with stdout/stderr truncated to last ${DEFAULT_MAX_LINES} lines or ${DEFAULT_MAX_BYTES / 1024}KB. Commands still running after yieldAfterSec (or when runInBackground=true or Ctrl+Alt+B is pressed) seamlessly promote to a managed background task without killing the process, freeing the conversation and waking you on exit.\n\nCodemode: \`tools.bash(args)\` resolves to \`{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds, backgrounded?, task_id?, log_path? }\`.`,
+      `Execute a bash command in the current working directory. Commands finishing within yieldAfterSec (default ${DEFAULT_YIELD_AFTER_SEC}s) return inline with stdout/stderr truncated to 1/3 head + 2/3 tail (${DEFAULT_MAX_LINES} lines / ${DEFAULT_MAX_BYTES / 1024}KB) and progress-bar carriage returns collapsed. Commands still running after yieldAfterSec (or when runInBackground=true or Ctrl+Alt+B is pressed) seamlessly promote to a managed background task without killing the process, freeing the conversation and waking you on exit.\n\nCodemode: \`tools.bash(args)\` resolves to \`{ output, truncated, full_output_path?, full_output_error?, exit_code, wall_time_seconds, backgrounded?, task_id?, log_path? }\`.`,
     promptSnippet:
       "Execute bash commands (auto-backgrounds after 60s without killing the process; press Ctrl+Alt+B to background early)",
     promptGuidelines: [
@@ -171,6 +395,7 @@ export function createEnhancedBashTool(
     ],
     parameters: bashSchema,
     outputSchema: bashOutputSchema,
+    prepareArguments: prepareBashArguments,
 
     async execute(_toolCallId, params, signal, onUpdate, ctx) {
       const manager = getManager();
@@ -419,41 +644,38 @@ export function createEnhancedBashTool(
           cleanupForeground();
 
           const rawOutput = getBufferedText();
-          const trunc = truncateTail(rawOutput, {
+          const cleanedOutput = collapseCarriageReturns(rawOutput);
+          const preCheck = truncateHeadTail(cleanedOutput, {
             maxLines: DEFAULT_MAX_LINES,
             maxBytes: DEFAULT_MAX_BYTES,
           });
 
           let fullOutputPath: string | undefined;
           let fullOutputError: string | undefined;
-          if (trunc.truncated) {
+          if (preCheck.truncated) {
             const tempPath = join(
               tmpdir(),
               `pi-bash-${Date.now().toString(36)}-${randomBytes(4).toString("hex")}.log`
             );
             try {
-              await writeFile(tempPath, rawOutput, "utf-8");
+              await writeFile(tempPath, cleanedOutput, "utf-8");
               fullOutputPath = tempPath;
             } catch (err) {
               fullOutputError = err instanceof Error ? err.message : String(err);
             }
           }
 
+          const trunc = preCheck.truncated
+            ? truncateHeadTail(cleanedOutput, {
+                maxLines: DEFAULT_MAX_LINES,
+                maxBytes: DEFAULT_MAX_BYTES,
+                fullOutputPath,
+                fullOutputError,
+              })
+            : preCheck;
+
           const formatModelText = (emptyText = "(no output)") => {
-            let text = trunc.content || emptyText;
-            if (trunc.truncated) {
-              const startLine = trunc.totalLines - trunc.outputLines + 1;
-              const endLine = trunc.totalLines;
-              const fullInfo = fullOutputPath
-                ? `Full output: ${fullOutputPath}`
-                : `Could not save the full output: ${fullOutputError ?? "unknown error"}`;
-              if (trunc.truncatedBy === "lines") {
-                text += `\n\n[Showing lines ${startLine}-${endLine} of ${trunc.totalLines}. ${fullInfo}]`;
-              } else {
-                text += `\n\n[Showing lines ${startLine}-${endLine} of ${trunc.totalLines} (${formatSize(DEFAULT_MAX_BYTES)} limit). ${fullInfo}]`;
-              }
-            }
-            return text;
+            return trunc.content || emptyText;
           };
 
           if (aborted || signal?.aborted) {
@@ -478,11 +700,11 @@ export function createEnhancedBashTool(
           const wallTimeSeconds = Math.round((performance.now() - startedPerf) / 100) / 10;
           const outputText = formatModelText();
           const structuredTruncated =
-            totalBytes > STRUCTURED_OUTPUT_MAX_BYTES || rawOutput.length > STRUCTURED_OUTPUT_MAX_BYTES;
+            totalBytes > STRUCTURED_OUTPUT_MAX_BYTES || cleanedOutput.length > STRUCTURED_OUTPUT_MAX_BYTES;
           const structuredContent = {
             output: structuredTruncated
-              ? rawOutput.slice(-STRUCTURED_OUTPUT_MAX_BYTES)
-              : rawOutput,
+              ? cleanedOutput.slice(-STRUCTURED_OUTPUT_MAX_BYTES)
+              : cleanedOutput,
             truncated: structuredTruncated,
             ...(fullOutputPath ? { full_output_path: fullOutputPath } : {}),
             ...(fullOutputError ? { full_output_error: fullOutputError } : {}),

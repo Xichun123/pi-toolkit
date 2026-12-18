@@ -2,12 +2,22 @@ import { mkdir, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { withFileMutationQueue, type ToolDefinition } from "@earendil-works/pi-coding-agent";
 import { Type } from "typebox";
+import { aliasArgs, PATH_ALIASES } from "../arg-aliases.js";
 import { ContentLedger } from "../ledger.js";
 
 const writeSchema = Type.Object({
   path: Type.String({ description: "Path to the file to write (relative or absolute)" }),
   content: Type.String({ description: "Content to write to the file" }),
 });
+
+export function prepareWriteArguments(args: unknown): any {
+  return aliasArgs(args, {
+    ...PATH_ALIASES,
+    contents: "content",
+    text: "content",
+    data: "content",
+  });
+}
 
 export function createEnhancedWriteTool(ledger: ContentLedger): ToolDefinition<typeof writeSchema> {
   return {
@@ -18,6 +28,7 @@ export function createEnhancedWriteTool(ledger: ContentLedger): ToolDefinition<t
     promptSnippet: "Create or overwrite files (updates content fingerprint ledger)",
     promptGuidelines: ["Use write only for new files or complete rewrites; use edit for targeted changes."],
     parameters: writeSchema,
+    prepareArguments: prepareWriteArguments,
 
     async execute(_toolCallId, { path, content }, signal, _onUpdate, ctx) {
       const absolutePath = resolve(ctx.cwd, path);

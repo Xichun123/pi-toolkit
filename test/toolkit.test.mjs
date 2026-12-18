@@ -405,6 +405,8 @@ test("read & outline: real PNG image delegation and PDF page extraction", async 
     const imgRes = await readTool.execute("i1", { path: "dot.png" }, undefined, undefined, ctx);
     assert.equal(imgRes.structuredContent?.type, "image");
     assert.equal(imgRes.structuredContent?.mimeType, "image/png");
+    assert.match(imgRes.content[0].text, /^Image dot\.png \[image\/png\]/);
+    assert.match(imgRes.structuredContent?.note ?? "", /^Image dot\.png \[image\/png\]/);
 
     const pdfRes = await readTool.execute("p1", { path: "sample.pdf", pages: "1" }, undefined, undefined, ctx);
     assert.match(pdfRes.content[0].text, /Hello PDF World/);
@@ -800,5 +802,59 @@ test("Go / Python / React-TS polish: go.mod & pyproject.toml snapshots, multilin
   } finally {
     rmSync(goDir, { recursive: true, force: true });
     rmSync(pyDir, { recursive: true, force: true });
+  }
+});
+
+test("edit returns capped inline diff; prepareArguments handles aliases across read/write/edit/bash", async () => {
+  const tmp = mkdtempSync(join(tmpdir(), "pi-toolkit-oppi-"));
+  try {
+    const { toolMap } = await loadToolkitTools(tmp);
+    const readTool = toolMap.get("read");
+    const writeTool = toolMap.get("write");
+    const editTool = toolMap.get("edit");
+    const bashTool = toolMap.get("bash");
+    const ctx = makeCtx(tmp);
+
+    // 1. write with aliases (file_path + contents)
+    const writeArgs = writeTool.prepareArguments({ file_path: "sample.ts", contents: "const a = 1;\nconst b = 2;\nconst c = 3;\n" });
+    assert.deepEqual(writeArgs, { path: "sample.ts", content: "const a = 1;\nconst b = 2;\nconst c = 3;\n" });
+    await writeTool.execute("w1", writeArgs, undefined, undefined, ctx);
+
+    // 2. read with aliases (filePath + start_line + max_lines as numeric string)
+    const readArgs = readTool.prepareArguments({ filePath: "sample.ts", start_line: "2", max_lines: "2" });
+    assert.deepEqual(readArgs, { path: "sample.ts", offset: 2, limit: 2 });
+    const readRes = await readTool.execute("r1", readArgs, undefined, undefined, ctx);
+    assert.match(readRes.content[0].text, /2\| const b = 2;/);
+    assert.match(readRes.content[0].text, /3\| const c = 3;/);
+
+    // 3. edit with aliases (file_path + old_string + new_string) returns inline diff
+    const editArgs = editTool.prepareArguments({ file_path: "sample.ts", old_string: "const b = 2;", new_string: "const b = 20;" });
+    assert.equal(editArgs.path, "sample.ts");
+    assert.deepEqual(editArgs.edits, [{ oldText: "const b = 2;", newText: "const b = 20;" }]);
+    const editRes = await editTool.execute("e1", editArgs, undefined, undefined, ctx);
+    assert.match(editRes.content[0].text, /Changed lines \(- old, \+ new\):/);
+    assert.match(editRes.content[0].text, /-.*const b = 2;/);
+    assert.match(editRes.content[0].text, /\+.*const b = 20;/);
+
+    // 4. Large edit diff is capped at 3000 chars with truncation notice
+    const bigLines = Array.from({ length: 160 }, (_, i) => `export const item_${i} = "value_${i}_${"x".repeat(25)}";`).join("\n") + "\n";
+    await writeTool.execute("w2", { path: "big.ts", content: bigLines }, undefined, undefined, ctx);
+    const bigEdit = await editTool.execute(
+      "e2",
+      { path: "big.ts", edits: [{ oldText: "value_", newText: "updated_", replaceAll: true }] },
+      undefined,
+      undefined,
+      ctx
+    );
+    assert.match(bigEdit.content[0].text, /diff truncated at 3000 chars/);
+    assert.ok(bigEdit.content[0].text.length < 3600, `Expected capped diff text, got ${bigEdit.content[0].text.length} chars`);
+
+    // 5. bash with aliases (cmd + timeoutSeconds as string)
+    const bashArgs = bashTool.prepareArguments({ cmd: "echo alias-ok", timeoutSeconds: "5" });
+    assert.deepEqual(bashArgs, { command: "echo alias-ok", timeout: 5 });
+    const bashRes = await bashTool.execute("b1", bashArgs, undefined, undefined, ctx);
+    assert.match(bashRes.content[0].text, /alias-ok/);
+  } finally {
+    rmSync(tmp, { recursive: true, force: true });
   }
 });

@@ -4,6 +4,14 @@ All notable changes to `@xichun123/pi-toolkit` are documented in this file.
 
 The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.2] - 2026-12-18
+
+### Added
+- **Inline line-numbered diff in `edit` results**: successful edits now include a compact changed-lines diff (capped at 3,000 chars) directly in the tool output to cut redundant post-edit re-reads while keeping `rev` and `verify` unchanged.
+- **Head+tail truncation & carriage-return collapsing in `bash`**: collapses `\r` progress-bar/spinner frames to the last visible frame per line and truncates long outputs to ~1/3 head + ~2/3 tail (within the existing 2,000-line / 50 KB budget) so both initial root-cause errors and final summaries stay visible.
+- **Path-tagged image reads (`read`)**: tags delegated image results as `Image <path> [image/...]` in both text content and `codemode` structured notes for unambiguous multi-image inspection.
+- **Parameter alias tolerance across core tools**: added `prepareArguments` mappings (`src/arg-aliases.ts`) for common cross-harness aliases (`file_path`/`filePath`, `cmd`/`script`, `old_string`/`new_string`, `contents`/`text`, `start_line`/`max_lines`, `timeoutSeconds`, and numeric-string coercion) across `read`, `write`, `edit`, and `bash`.
+
 ## [0.3.1] - 2026-12-17
 
 ### Changed
@@ -38,6 +46,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and
 - Zero-dependency cross-format `outline` tool supporting up to 30 files per call across major programming languages, Markdown, JSON, YAML, CSV, and PDF.
 - First-turn lightweight workspace snapshot (`<= 1.5 KB`, 250 ms circuit breaker, skipped for empty directories) and `/toolkit` status command.
 
+[0.3.2]: https://github.com/Xichun123/pi-toolkit/compare/v0.3.1...v0.3.2
 [0.3.1]: https://github.com/Xichun123/pi-toolkit/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Xichun123/pi-toolkit/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Xichun123/pi-toolkit/releases/tag/v0.2.0

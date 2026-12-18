@@ -1,6 +1,6 @@
 {
   "name": "@xichun123/pi-toolkit",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "Local-first upgraded read/bash/edit/write, ranked rg/fd search, batch outline, bg_task monitor, and workspace snapshot for Pi.",
   "keywords": [

@@ -702,6 +702,36 @@ test("bash: preserves native fast contract (exit, PI_* env, truncation, timeout,
     );
     assert.equal(retryRes.structuredContent.exit_code, 0);
     assert.match(retryRes.structuredContent.output, /try 2/);
+
+    // 7) Carriage-return progress bars are collapsed to the final visible frame
+    const crRes = await rt.bashTool.execute(
+      "b7",
+      { command: `node -e "process.stdout.write('Loading 10%\\rLoading 50%\\rLoading 100%\\nDone\\n')"` },
+      undefined,
+      undefined,
+      rt.ctx
+    );
+    assert.equal(crRes.structuredContent.exit_code, 0);
+    assert.equal(crRes.content[0].text.trim(), "Loading 100%\nDone");
+    assert.ok(!crRes.content[0].text.includes("Loading 10%"));
+
+    // 8) Long output uses 1/3 head + 2/3 tail truncation so both first and final errors stay visible
+    const longRes = await rt.bashTool.execute(
+      "b8",
+      {
+        command: `node -e "console.log('HEAD_ROOT_CAUSE_ERROR'); for (let i = 1; i <= 2500; i++) console.log('line-' + i); console.log('TAIL_FINAL_SUMMARY');"`,
+      },
+      undefined,
+      undefined,
+      rt.ctx
+    );
+    assert.equal(longRes.structuredContent.exit_code, 0);
+    assert.match(longRes.content[0].text, /HEAD_ROOT_CAUSE_ERROR/, "Head of long output must be preserved");
+    assert.match(longRes.content[0].text, /TAIL_FINAL_SUMMARY/, "Tail of long output must be preserved");
+    assert.match(longRes.content[0].text, /omitted: lines/, "Middle omission marker must appear");
+    assert.ok(longRes.structuredContent.full_output_path, "Full output temp file path must be returned");
+    assert.ok(existsSync(longRes.structuredContent.full_output_path), "Full output temp file must exist on disk");
+    rmSync(longRes.structuredContent.full_output_path, { force: true });
   } finally {
     await rt.emitEvent("session_shutdown");
     rmSync(tmp, { recursive: true, force: true });
